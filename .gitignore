@@ -1,0 +1,13 @@
+node_modules
+dist
+.playwright-cli
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+logs
+output
+tmp
+.env
+.env.local
+.DS_Store
+coverage
