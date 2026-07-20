@@ -9,6 +9,9 @@ export type TaskStatus = 'draft' | 'running' | 'succeeded' | 'partial_failed' | 
 export type ItemStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type AttemptStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type SourceType = 'file' | 'paste' | 'mixed' | 'single';
+export type WorkflowVersion = 'legacy' | 'v2';
+export type TaskPhase = 'legacy' | 'standard_pending' | 'standard_generating' | 'standard_review' | 'dimension_generating' | 'complete';
+export type StandardStatus = 'pending' | 'running' | 'ready' | 'confirmed' | 'failed';
 
 export type RoleSummary = {
   id: string;
@@ -35,6 +38,11 @@ export type TaskSummary = {
   total_count: number;
   success_count: number;
   failed_count: number;
+  item_name: string;
+  standard_description: string;
+  workflow_version: WorkflowVersion;
+  phase: TaskPhase;
+  active_standard_version_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -48,6 +56,8 @@ export type TaskItemView = {
   copywriting: string;
   status: ItemStatus;
   current_attempt_id: string | null;
+  image_url: string | null;
+  illustration_url: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;
@@ -62,6 +72,26 @@ export type AttemptView = {
   source_image_url: string | null;
   image_url: string | null;
   image_mime: string | null;
+  illustration_url: string | null;
+  compose_status: AttemptStatus | null;
+  standard_version_id: string | null;
+  stale: boolean;
+  error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StandardVersionView = {
+  id: string;
+  version_no: number;
+  status: StandardStatus;
+  dify_run_id: string | null;
+  source_image_url: string | null;
+  public_image_url: string | null;
+  image_url: string | null;
+  image_mime: string | null;
+  visual_anchor: Record<string, unknown> | null;
   error: string | null;
   duration_ms: number | null;
   created_at: string;
@@ -70,4 +100,5 @@ export type AttemptView = {
 
 export type TaskDetail = TaskSummary & {
   items: TaskItemView[];
+  standard_versions: StandardVersionView[];
 };

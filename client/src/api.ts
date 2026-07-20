@@ -9,6 +9,8 @@ export type TaskStatus = 'draft' | 'running' | 'succeeded' | 'partial_failed' | 
 export type ItemStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type AttemptStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type SourceType = 'file' | 'paste' | 'mixed' | 'single';
+export type WorkflowVersion = 'legacy' | 'v2';
+export type TaskPhase = 'legacy' | 'standard_pending' | 'standard_generating' | 'standard_review' | 'dimension_generating' | 'complete';
 
 export type RoleSummary = {
   id: string;
@@ -35,6 +37,11 @@ export type TaskSummary = {
   total_count: number;
   success_count: number;
   failed_count: number;
+  item_name: string;
+  standard_description: string;
+  workflow_version: WorkflowVersion;
+  phase: TaskPhase;
+  active_standard_version_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -47,6 +54,10 @@ export type AttemptView = {
   source_image_url: string | null;
   image_url: string | null;
   image_mime: string | null;
+  illustration_url: string | null;
+  compose_status: AttemptStatus | null;
+  standard_version_id: string | null;
+  stale: boolean;
   error: string | null;
   duration_ms: number | null;
   created_at: string;
@@ -58,15 +69,49 @@ export type TaskItemView = RowInput & {
   row_index: number;
   status: ItemStatus;
   current_attempt_id: string | null;
+  image_url: string | null;
+  illustration_url: string | null;
   error: string | null;
   created_at: string;
   updated_at: string;
   attempts: AttemptView[];
 };
 
+export type StandardVersionView = {
+  id: string;
+  version_no: number;
+  status: 'pending' | 'running' | 'ready' | 'confirmed' | 'failed';
+  image_url: string | null;
+  public_image_url: string | null;
+  visual_anchor: Record<string, unknown> | null;
+  error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type TaskDetail = TaskSummary & {
   items: TaskItemView[];
+  standard_versions: StandardVersionView[];
 };
+
+export type CreateTaskPayload = {
+  name: string;
+  item_name: string;
+  standard_description: string;
+  source_type: SourceType;
+  rows: RowInput[];
+};
+
+export type SystemCapabilities = {
+  three_stage_ready: boolean;
+  mock_mode: boolean;
+  missing: string[];
+};
+
+export async function getSystemCapabilities(): Promise<SystemCapabilities> {
+  return request('/api/system/capabilities');
+}
 
 export async function previewPaste(pasteText: string): Promise<ImportPreview> {
   return request('/api/import/preview', {
@@ -82,7 +127,7 @@ export async function previewFile(file: File): Promise<ImportPreview> {
   return request('/api/import/preview', { method: 'POST', body: form });
 }
 
-export async function createTask(payload: { name: string; source_type: SourceType; rows: RowInput[] }): Promise<TaskDetail> {
+export async function createTask(payload: CreateTaskPayload): Promise<TaskDetail> {
   return request('/api/tasks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -90,7 +135,7 @@ export async function createTask(payload: { name: string; source_type: SourceTyp
   });
 }
 
-export async function createRoleTask(roleId: string, payload: { name: string; source_type: SourceType; rows: RowInput[] }): Promise<TaskDetail> {
+export async function createRoleTask(roleId: string, payload: CreateTaskPayload): Promise<TaskDetail> {
   return request(`/api/roles/${encodeURIComponent(roleId)}/tasks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -98,7 +143,7 @@ export async function createRoleTask(roleId: string, payload: { name: string; so
   });
 }
 
-export async function createSingleRun(payload: { name: string; row: RowInput }): Promise<TaskDetail> {
+export async function createSingleRun(payload: { name: string; item_name: string; standard_description: string; row: RowInput }): Promise<TaskDetail> {
   return request('/api/tasks/single-run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -106,7 +151,7 @@ export async function createSingleRun(payload: { name: string; row: RowInput }):
   });
 }
 
-export async function createRoleSingleRun(roleId: string, payload: { name: string; row: RowInput }): Promise<TaskDetail> {
+export async function createRoleSingleRun(roleId: string, payload: { name: string; item_name: string; standard_description: string; row: RowInput }): Promise<TaskDetail> {
   return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/single-run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -144,6 +189,18 @@ export async function regenerateItem(taskId: string, itemId: string): Promise<Ta
 
 export async function regenerateRoleItem(roleId: string, taskId: string, itemId: string): Promise<TaskDetail> {
   return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/items/${itemId}/regenerate`, { method: 'POST' });
+}
+
+export async function generateRoleStandard(roleId: string, taskId: string): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/standard/generate`, { method: 'POST' });
+}
+
+export async function confirmRoleStandard(roleId: string, taskId: string, versionId: string): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/standard/${versionId}/confirm-and-run`, { method: 'POST' });
+}
+
+export async function recomposeRoleItem(roleId: string, taskId: string, itemId: string): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/items/${itemId}/recompose`, { method: 'POST' });
 }
 
 export async function listRoles(): Promise<RoleSummary[]> {

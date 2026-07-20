@@ -22,10 +22,14 @@ import {
   createRole,
   createRoleSingleRun,
   createRoleTask,
+  confirmRoleStandard,
+  generateRoleStandard,
+  getSystemCapabilities,
   getRoleTask,
   listRoleTasks,
   listRoles,
   previewFile,
+  recomposeRoleItem,
   regenerateRoleItem,
   renameRole,
   runRoleTask,
@@ -33,6 +37,7 @@ import {
   type RoleSummary,
   type RowInput,
   type SourceType,
+  type SystemCapabilities,
   type TaskDetail,
   type TaskItemView,
   type TaskStatus,
@@ -60,7 +65,11 @@ export function App() {
   const [selectedItemId, setSelectedItemId] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [batchTaskName, setBatchTaskName] = useState(defaultTaskName('批量'));
+  const [batchItemName, setBatchItemName] = useState('');
+  const [batchStandardDescription, setBatchStandardDescription] = useState('');
   const [singleTaskName, setSingleTaskName] = useState(defaultTaskName('单个'));
+  const [singleItemName, setSingleItemName] = useState('老龙袍');
+  const [singleStandardDescription, setSingleStandardDescription] = useState('黑金色中式修仙法袍，宽袍大袖，交领层叠，玄墨丝绸质感，暗金滚边，袍面绣有九条云海金龙。');
   const [importSource, setImportSource] = useState<SourceType>('file');
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [singleRow, setSingleRow] = useState<RowInput>({
@@ -73,6 +82,7 @@ export function App() {
   const [roleMessage, setRoleMessage] = useState('');
   const [newRoleName, setNewRoleName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
 
   const displayedTask = useMemo(() => (activeTask && matchesMode(activeTask.source_type, mode) ? activeTask : null), [activeTask, mode]);
   const selectedItem = useMemo(
@@ -105,7 +115,8 @@ export function App() {
 
   async function bootstrapRoles() {
     try {
-      const nextRoles = await listRoles();
+      const [nextRoles, nextCapabilities] = await Promise.all([listRoles(), getSystemCapabilities()]);
+      setCapabilities(nextCapabilities);
       setRoles(nextRoles);
       const queryRoleId = new URLSearchParams(window.location.search).get('role');
       const savedRoleId = window.localStorage.getItem(ROLE_STORAGE_KEY);
@@ -226,15 +237,27 @@ export function App() {
       setMessage('请先上传 Excel/CSV 文件');
       return;
     }
+    if (!batchItemName.trim() || !batchStandardDescription.trim()) {
+      setMessage('请填写物品名称和标准物品描述');
+      return;
+    }
     await withBusy(async () => {
-      const created = await createRoleTask(activeRole.id, { name: batchTaskName, source_type: importSource, rows: preview.rows });
-      const queued = await runRoleTask(activeRole.id, created.id);
+      const created = await createRoleTask(activeRole.id, {
+        name: batchTaskName,
+        item_name: batchItemName.trim(),
+        standard_description: batchStandardDescription.trim(),
+        source_type: importSource,
+        rows: preview.rows,
+      });
+      const queued = await generateRoleStandard(activeRole.id, created.id);
       setActiveTask(queued);
       setSelectedItemId(queued.items[0]?.id || '');
       setPreview(null);
       setBatchTaskName(defaultTaskName('批量'));
+      setBatchItemName('');
+      setBatchStandardDescription('');
       await refreshTasks(queued.id, activeRole.id);
-      setMessage('批量任务已开始生成');
+      setMessage('正在生成标准形象，完成后请先确认');
     });
   }
 
@@ -245,13 +268,22 @@ export function App() {
       setMessage('请填写图片名称、物品描述和文案');
       return;
     }
+    if (!singleItemName.trim() || !singleStandardDescription.trim()) {
+      setMessage('请填写物品名称和标准物品描述');
+      return;
+    }
     await withBusy(async () => {
-      const queued = await createRoleSingleRun(activeRole.id, { name: singleTaskName, row });
+      const queued = await createRoleSingleRun(activeRole.id, {
+        name: singleTaskName,
+        item_name: singleItemName.trim(),
+        standard_description: singleStandardDescription.trim(),
+        row,
+      });
       setActiveTask(queued);
       setSelectedItemId(queued.items[0]?.id || '');
       setSingleTaskName(defaultTaskName('单个'));
       await refreshTasks(queued.id, activeRole.id);
-      setMessage('单个任务已开始生成');
+      setMessage('正在生成标准形象，完成后请先确认');
     });
   }
 
@@ -272,6 +304,36 @@ export function App() {
       setActiveTask(next);
       setSelectedItemId(item.id);
       await refreshTasks(activeTask.id, activeRole.id);
+    });
+  }
+
+  async function handleGenerateStandard() {
+    if (!activeTask || !activeRole) return;
+    await withBusy(async () => {
+      const next = await generateRoleStandard(activeRole.id, activeTask.id);
+      setActiveTask(next);
+      await refreshTasks(next.id, activeRole.id);
+      setMessage('正在生成新的标准形象');
+    });
+  }
+
+  async function handleConfirmStandard(versionId: string) {
+    if (!activeTask || !activeRole) return;
+    await withBusy(async () => {
+      const next = await confirmRoleStandard(activeRole.id, activeTask.id, versionId);
+      setActiveTask(next);
+      await refreshTasks(next.id, activeRole.id);
+      setMessage('标准形象已确认，全部维度开始生成');
+    });
+  }
+
+  async function handleRecompose(item: TaskItemView) {
+    if (!activeTask || !activeRole) return;
+    await withBusy(async () => {
+      const next = await recomposeRoleItem(activeRole.id, activeTask.id, item.id);
+      setActiveTask(next);
+      setSelectedItemId(item.id);
+      await refreshTasks(next.id, activeRole.id);
     });
   }
 
@@ -340,12 +402,17 @@ export function App() {
                   transition={spring}
                 >
                     <BatchComposer
+                      capabilities={capabilities}
+                      itemName={batchItemName}
+                      standardDescription={batchStandardDescription}
                       busy={busy}
                       message={message}
                       preview={preview}
                       taskName={batchTaskName}
                       onFile={handlePreviewFile}
                       onStart={handleBatchStart}
+                      onItemNameChange={setBatchItemName}
+                      onStandardDescriptionChange={setBatchStandardDescription}
                       onTaskNameChange={setBatchTaskName}
                     />
                 </motion.section>
@@ -360,12 +427,17 @@ export function App() {
                 >
                   <SingleComposer
                     busy={busy}
+                    capabilities={capabilities}
                     message={message}
                     row={singleRow}
                     taskName={singleTaskName}
+                    itemName={singleItemName}
+                    standardDescription={singleStandardDescription}
                     onRun={handleSingleRun}
                     onRowChange={setSingleRow}
                     onTaskNameChange={setSingleTaskName}
+                    onItemNameChange={setSingleItemName}
+                    onStandardDescriptionChange={setSingleStandardDescription}
                   />
                 </motion.section>
               )}
@@ -377,6 +449,9 @@ export function App() {
               mode={mode}
               selectedItem={selectedItem}
               onContinue={() => void handleContinueTask()}
+              onConfirmStandard={(versionId) => void handleConfirmStandard(versionId)}
+              onGenerateStandard={() => void handleGenerateStandard()}
+              onRecompose={(item) => void handleRecompose(item)}
               onRegenerate={(item) => void handleRegenerate(item)}
               onSelectItem={setSelectedItemId}
             />
@@ -528,24 +603,42 @@ function ModeSwitch({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
 
 function BatchComposer(props: {
   busy: boolean;
+  capabilities: SystemCapabilities | null;
+  itemName: string;
   message: string;
   preview: ImportPreview | null;
+  standardDescription: string;
   taskName: string;
   onFile: (file?: File | null) => void;
+  onItemNameChange: (value: string) => void;
   onStart: () => void;
+  onStandardDescriptionChange: (value: string) => void;
   onTaskNameChange: (value: string) => void;
 }) {
   return (
     <>
       <PanelIntro
         eyebrow="批量入口"
-        title="导入表格后直接开始"
-        description="上传 Excel/CSV 后自动解析预览"
+        title="先确定一个物品，再展开多个维度"
+        description="标准形象确认后，表格中的维度才会批量生成"
         icon={<Images size={24} weight="duotone" />}
       />
       <div className="field-stack">
         <label htmlFor="batch-task-name">任务名称</label>
         <input id="batch-task-name" value={props.taskName} onChange={(event) => props.onTaskNameChange(event.target.value)} />
+      </div>
+      <div className="field-stack">
+        <label htmlFor="batch-item-name">物品名称</label>
+        <input id="batch-item-name" value={props.itemName} placeholder="例如：山水印" onChange={(event) => props.onItemNameChange(event.target.value)} />
+      </div>
+      <div className="field-stack">
+        <label htmlFor="batch-standard-description">标准物品描述</label>
+        <textarea
+          id="batch-standard-description"
+          value={props.standardDescription}
+          placeholder="描述固定轮廓、数量、材质、主色、纹样位置和关键部件"
+          onChange={(event) => props.onStandardDescriptionChange(event.target.value)}
+        />
       </div>
 
       <div className="import-strip">
@@ -557,11 +650,12 @@ function BatchComposer(props: {
       </div>
 
       <PreviewSummary preview={props.preview} />
+      {props.capabilities && !props.capabilities.three_stage_ready && <ConfigurationNotice missing={props.capabilities.missing} />}
       <InlineMessage message={props.message} />
 
-      <button className="primary-button" onClick={props.onStart} disabled={props.busy || !props.preview?.rows.length}>
-        <Play size={18} weight="bold" />
-        保存并开始生成
+      <button className="primary-button" onClick={props.onStart} disabled={props.busy || !props.preview?.rows.length || props.capabilities?.three_stage_ready === false}>
+        <MagicWand size={18} weight="bold" />
+        生成标准形象
       </button>
     </>
   );
@@ -569,12 +663,17 @@ function BatchComposer(props: {
 
 function SingleComposer(props: {
   busy: boolean;
+  capabilities: SystemCapabilities | null;
+  itemName: string;
   message: string;
   row: RowInput;
+  standardDescription: string;
   taskName: string;
+  onItemNameChange: (value: string) => void;
   onRun: () => void;
   onRowChange: (row: RowInput) => void;
   onTaskNameChange: (value: string) => void;
+  onStandardDescriptionChange: (value: string) => void;
 }) {
   function update(key: keyof RowInput, value: string) {
     props.onRowChange({ ...props.row, [key]: value });
@@ -584,8 +683,8 @@ function SingleComposer(props: {
     <>
       <PanelIntro
         eyebrow="单个入口"
-        title="手动补一张物品图"
-        description="提交后会创建一个可回看的单条任务"
+        title="从标准形象生成一个维度"
+        description="单个任务同样需要先确认物品标准形象"
         icon={<ImageSquare size={24} weight="duotone" />}
       />
       <div className="field-stack">
@@ -593,11 +692,19 @@ function SingleComposer(props: {
         <input id="single-task-name" value={props.taskName} onChange={(event) => props.onTaskNameChange(event.target.value)} />
       </div>
       <div className="field-stack">
+        <label htmlFor="single-item-name">物品名称</label>
+        <input id="single-item-name" value={props.itemName} onChange={(event) => props.onItemNameChange(event.target.value)} />
+      </div>
+      <div className="field-stack">
+        <label htmlFor="single-standard-description">标准物品描述</label>
+        <textarea id="single-standard-description" value={props.standardDescription} onChange={(event) => props.onStandardDescriptionChange(event.target.value)} />
+      </div>
+      <div className="field-stack">
         <label htmlFor="single-image-name">图片名称</label>
         <input id="single-image-name" value={props.row.image_name} onChange={(event) => update('image_name', event.target.value)} />
       </div>
       <div className="field-stack">
-        <label htmlFor="single-description">物品描述</label>
+        <label htmlFor="single-description">本维度描述</label>
         <textarea id="single-description" value={props.row.item_description} onChange={(event) => update('item_description', event.target.value)} />
       </div>
       <div className="field-stack">
@@ -609,11 +716,25 @@ function SingleComposer(props: {
         <textarea id="single-copywriting" value={props.row.copywriting} onChange={(event) => update('copywriting', event.target.value)} />
       </div>
       <InlineMessage message={props.message} />
-      <button className="primary-button" onClick={props.onRun} disabled={props.busy}>
+      {props.capabilities && !props.capabilities.three_stage_ready && <ConfigurationNotice missing={props.capabilities.missing} />}
+      <button className="primary-button" onClick={props.onRun} disabled={props.busy || props.capabilities?.three_stage_ready === false}>
         <MagicWand size={18} weight="bold" />
-        生成单张
+        生成标准形象
       </button>
     </>
+  );
+}
+
+function ConfigurationNotice({ missing }: { missing: string[] }) {
+  return (
+    <div className="configuration-notice">
+      <WarningCircle size={18} weight="bold" />
+      <div>
+        <strong>三阶段生图服务待配置</strong>
+        <span>请联系管理员完成标准图、维度图和素材服务配置</span>
+        <small>{missing.join(' · ')}</small>
+      </div>
+    </div>
   );
 }
 
@@ -635,12 +756,15 @@ function ResultWorkspace(props: {
   busy: boolean;
   mode: Mode;
   selectedItem: TaskItemView | null;
+  onConfirmStandard: (versionId: string) => void;
   onContinue: () => void;
+  onGenerateStandard: () => void;
+  onRecompose: (item: TaskItemView) => void;
   onRegenerate: (item: TaskItemView) => void;
   onSelectItem: (itemId: string) => void;
 }) {
   const task = props.activeTask;
-  const canContinue = Boolean(task && task.status !== 'running' && task.success_count < task.total_count);
+  const canContinue = Boolean(task && task.workflow_version === 'v2' && task.active_standard_version_id && task.phase === 'complete' && task.success_count < task.total_count);
 
   return (
     <section className="result-workspace">
@@ -651,7 +775,7 @@ function ResultWorkspace(props: {
         </div>
         {task ? (
           <div className="result-actions">
-            <StatusBadge status={task.status} />
+            <StatusBadge status={taskDisplayStatus(task)} />
             {canContinue && (
               <button className="soft-button compact" onClick={props.onContinue} disabled={props.busy}>
                 <Play size={16} weight="bold" />
@@ -667,12 +791,67 @@ function ResultWorkspace(props: {
       ) : (
         <>
           <TaskMeter task={task} />
-          <div className="result-layout">
-            <DetailPanel item={props.selectedItem} />
-            <ResultGallery activeItemId={props.selectedItem?.id || ''} items={task.items} onRegenerate={props.onRegenerate} onSelectItem={props.onSelectItem} />
-          </div>
+          {task.workflow_version === 'legacy' ? (
+            <div className="legacy-notice">历史流程任务仅支持结果回看</div>
+          ) : (
+            <StandardReview
+              busy={props.busy}
+              task={task}
+              onConfirm={props.onConfirmStandard}
+              onGenerate={props.onGenerateStandard}
+            />
+          )}
+          {(task.workflow_version === 'legacy' || task.active_standard_version_id) && (
+            <div className="result-layout">
+              <DetailPanel item={props.selectedItem} />
+              <ResultGallery
+                activeItemId={props.selectedItem?.id || ''}
+                items={task.items}
+                legacy={task.workflow_version === 'legacy'}
+                onRecompose={props.onRecompose}
+                onRegenerate={props.onRegenerate}
+                onSelectItem={props.onSelectItem}
+              />
+            </div>
+          )}
         </>
       )}
+    </section>
+  );
+}
+
+function StandardReview({ busy, onConfirm, onGenerate, task }: { busy: boolean; onConfirm: (versionId: string) => void; onGenerate: () => void; task: TaskDetail }) {
+  const latest = task.standard_versions[0];
+  const generating = task.phase === 'standard_generating';
+  const active = task.standard_versions.find((version) => version.id === task.active_standard_version_id);
+  return (
+    <section className="standard-review">
+      <div className="standard-copy">
+        <span className="section-kicker">标准形象</span>
+        <h3>{task.item_name}</h3>
+        <p>{task.standard_description}</p>
+        <div className="standard-meta">
+              <StatusBadge status={generating ? 'standard_generating' : latest?.status || task.phase} />
+          {latest && <span>版本 {latest.version_no}</span>}
+          {active && <span>当前采用版本 {active.version_no}</span>}
+        </div>
+        {latest?.error && <p className="error-text">{latest.error}</p>}
+        <div className="standard-actions">
+          <button className="soft-button compact" onClick={onGenerate} disabled={busy || generating}>
+            <ArrowClockwise size={16} weight="bold" />
+            {latest ? '重新生成标准图' : '生成标准图'}
+          </button>
+          {latest?.status === 'ready' && (
+            <button className="primary-button compact" onClick={() => onConfirm(latest.id)} disabled={busy}>
+              <Check size={16} weight="bold" />
+              确认并开始生成
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="standard-stage">
+        {latest?.image_url ? <img src={latest.image_url} alt={`${task.item_name} 标准形象`} /> : <ImagePlaceholder status={generating ? 'running' : 'pending'} large />}
+      </div>
     </section>
   );
 }
@@ -703,11 +882,15 @@ function TaskMeter({ task }: { task: TaskDetail }) {
 function ResultGallery({
   activeItemId,
   items,
+  legacy,
+  onRecompose,
   onRegenerate,
   onSelectItem,
 }: {
   activeItemId: string;
   items: TaskItemView[];
+  legacy: boolean;
+  onRecompose: (item: TaskItemView) => void;
   onRegenerate: (item: TaskItemView) => void;
   onSelectItem: (itemId: string) => void;
 }) {
@@ -741,17 +924,20 @@ function ResultGallery({
               </div>
               {item.error ? <p className="error-text">{item.error}</p> : <p>{item.copywriting}</p>}
             </div>
-            <button
-              className="icon-action"
-              aria-label={`重新生成 ${item.image_name}`}
-              disabled={item.status === 'running'}
-              onClick={(event) => {
-                event.stopPropagation();
-                onRegenerate(item);
-              }}
-            >
-              <ArrowClockwise size={16} weight="bold" />
-            </button>
+            {!legacy && (
+              <button
+                className="icon-action"
+                aria-label={item.illustration_url && !item.image_url ? `重新合成 ${item.image_name}` : `重新生成 ${item.image_name}`}
+                disabled={item.status === 'running'}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (item.illustration_url && !item.image_url) onRecompose(item);
+                  else onRegenerate(item);
+                }}
+              >
+                <ArrowClockwise size={16} weight="bold" />
+              </button>
+            )}
           </motion.article>
         ))}
       </motion.div>
@@ -760,7 +946,9 @@ function ResultGallery({
 }
 
 function DetailPanel({ item }: { item: TaskItemView | null }) {
-  const currentImage = item?.current_attempt_id ? `/api/images/${item.current_attempt_id}` : '';
+  const [variant, setVariant] = useState<'final' | 'illustration'>('final');
+  useEffect(() => setVariant('final'), [item?.id]);
+  const currentImage = variant === 'illustration' ? item?.illustration_url : item?.image_url;
   return (
     <motion.aside className="detail-panel" layout>
       {!item ? (
@@ -770,6 +958,12 @@ function DetailPanel({ item }: { item: TaskItemView | null }) {
         </div>
       ) : (
         <>
+          {item.illustration_url && (
+            <div className="image-variant-switch" role="tablist" aria-label="图片版本">
+              <button className={variant === 'final' ? 'active' : ''} onClick={() => setVariant('final')}>最终图鉴</button>
+              <button className={variant === 'illustration' ? 'active' : ''} onClick={() => setVariant('illustration')}>原始维度图</button>
+            </div>
+          )}
           <div className="image-stage">
             {currentImage ? <img src={currentImage} alt={`${item.image_name} 生成结果`} /> : <ImagePlaceholder status={item.status} large />}
           </div>
@@ -793,6 +987,7 @@ function AttemptHistory({ item }: { item: TaskItemView }) {
             <div>
               <strong>第 {attempt.attempt_no} 次</strong>
               <StatusBadge status={attempt.status} />
+              {attempt.stale && <span className="stale-label">旧标准版本</span>}
             </div>
             <p>{attempt.error || (attempt.image_url ? '图片已保存到本地' : '等待 Dify 返回')}</p>
             {attempt.duration_ms != null && <span>{Math.round(attempt.duration_ms / 1000)} 秒</span>}
@@ -840,7 +1035,7 @@ function HistoryDrawer({
                     <span>{formatTime(task.updated_at)}</span>
                   </div>
                   <div>
-                    <StatusBadge status={task.status} />
+                    <StatusBadge status={taskDisplayStatus(task)} />
                     <span>{task.success_count}/{task.total_count}</span>
                   </div>
                 </button>
@@ -965,8 +1160,20 @@ function statusLabel(status: string) {
     succeeded: '成功',
     partial_failed: '部分失败',
     failed: '失败',
+    ready: '待确认',
+    confirmed: '已确认',
+    standard_pending: '等待标准图',
+    standard_generating: '标准图生成中',
+    standard_review: '待确认标准图',
+    dimension_generating: '维度生成中',
+    complete: '已完成',
+    legacy: '历史流程',
   };
   return text[status] || status;
+}
+
+function taskDisplayStatus(task: TaskSummary) {
+  return task.workflow_version === 'legacy' || task.phase === 'complete' ? task.status : task.phase;
 }
 
 function matchesMode(sourceType: SourceType, mode: Mode) {
