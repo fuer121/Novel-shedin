@@ -6,11 +6,11 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '0.0.0.0',
-    port: 5178,
+    port: Number(process.env.VITE_DEV_PORT || 5178),
     strictPort: true,
     allowedHosts: ['qimaodeMacBook-Air.local'],
     proxy: {
-      '/api': 'http://localhost:3108',
+      '/api': process.env.VITE_API_TARGET || 'http://localhost:3108',
     },
   },
   build: {

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { RowInput } from '../tasks/task.types.js';
-import { extractDifyImage } from '../utils/dify-output.js';
+import { extractDifyImage, extractDimensionOutput, extractStandardOutput } from '../utils/dify-output.js';
 
 export type WorkflowResult = {
   runId: string | null;
@@ -10,8 +10,107 @@ export type WorkflowResult = {
   rawResponse: unknown;
 };
 
+export type StandardWorkflowResult = WorkflowResult & {
+  publicImageUrl: string;
+  visualAnchor: Record<string, unknown>;
+};
+
+export type DimensionWorkflowResult = WorkflowResult & {
+  pageTitle: string;
+  body: string;
+};
+
+export type ComposeResult = Omit<WorkflowResult, 'runId'>;
+
 @Injectable()
 export class DifyService {
+  getCapabilities(): { three_stage_ready: boolean; mock_mode: boolean; missing: string[] } {
+    const mockMode = isMockMode();
+    if (mockMode) return { three_stage_ready: true, mock_mode: true, missing: [] };
+    const required = ['DIFY_STANDARD_API_KEY', 'DIFY_DIMENSION_API_KEY', 'COMPOSE_SERVICE_URL', 'COMPOSE_ASSET_UPLOAD_URL', 'COMPOSE_SERVICE_TOKEN'] as const;
+    const missing = required.filter((name) => !String(process.env[name] || '').trim());
+    return { three_stage_ready: missing.length === 0, mock_mode: false, missing };
+  }
+
+  async generateStandard(input: { item_name: string; standard_description: string }): Promise<StandardWorkflowResult> {
+    if (isMockMode()) return mockStandardResult(input);
+    const rawResponse = await this.postNamedWorkflow(
+      process.env.DIFY_STANDARD_BASE_URL || process.env.DIFY_BASE_URL,
+      process.env.DIFY_STANDARD_API_KEY,
+      input,
+      'DIFY_STANDARD_API_KEY',
+    );
+    const extracted = extractStandardOutput(rawResponse);
+    const downloaded = await this.downloadImage(extracted.imageUrl);
+    const publicImageUrl = await this.uploadStandardAsset(downloaded.base64, downloaded.mime, input.item_name, extracted.imageUrl);
+    return {
+      runId: extracted.runId,
+      sourceImageUrl: extracted.imageUrl,
+      publicImageUrl,
+      imageMime: downloaded.mime,
+      imageBase64: downloaded.base64,
+      visualAnchor: extracted.visualAnchor,
+      rawResponse,
+    };
+  }
+
+  async generateDimension(input: RowInput & { standard_image_url: string; visual_anchor: Record<string, unknown> | null }): Promise<DimensionWorkflowResult> {
+    if (isMockMode()) return mockDimensionResult(input);
+    const rawResponse = await this.postNamedWorkflow(
+      process.env.DIFY_DIMENSION_BASE_URL || process.env.DIFY_BASE_URL,
+      process.env.DIFY_DIMENSION_API_KEY,
+      { ...input, visual_anchor: JSON.stringify(input.visual_anchor || {}) },
+      'DIFY_DIMENSION_API_KEY',
+    );
+    const extracted = extractDimensionOutput(rawResponse);
+    const downloaded = await this.downloadImage(extracted.imageUrl);
+    return {
+      runId: extracted.runId,
+      sourceImageUrl: extracted.imageUrl,
+      imageMime: downloaded.mime,
+      imageBase64: downloaded.base64,
+      pageTitle: extracted.pageTitle,
+      body: extracted.body,
+      rawResponse,
+    };
+  }
+
+  async compose(input: { illustrationBase64: string; illustrationMime: string; targetName: string; pageTitle: string; body: string }): Promise<ComposeResult> {
+    if (isMockMode()) return mockComposeResult(input);
+    const url = String(process.env.COMPOSE_SERVICE_URL || '').trim();
+    if (!url) throw new Error('未配置 COMPOSE_SERVICE_URL');
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        accept: 'application/json',
+        ...serviceAuthorization(),
+      },
+      body: JSON.stringify({
+        illustration_b64: input.illustrationBase64,
+        illustration_mime: input.illustrationMime,
+        target_name: input.targetName,
+        page_title: input.pageTitle,
+        copywriting: input.body,
+        template_mode: 'full_page_text_overlay',
+        illustration_mode: 'upper_panel',
+        illustration_width: 768,
+        illustration_height: 640,
+        safe_area: { left: 60, top: 30, right: 708, bottom: 610 },
+        background_template_url: process.env.BACKGROUND_TEMPLATE_URL || undefined,
+        response_format: 'url',
+      }),
+      signal: AbortSignal.timeout(7 * 60 * 1000),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`合成服务调用失败：HTTP ${response.status} ${text.slice(0, 1200)}`);
+    const rawResponse = parseJson(text, '合成服务返回非 JSON');
+    const imageUrl = findImageUrl(rawResponse);
+    if (!imageUrl) throw new Error('合成服务未返回图片地址');
+    const downloaded = await this.downloadImage(imageUrl);
+    return { sourceImageUrl: imageUrl, imageMime: downloaded.mime, imageBase64: downloaded.base64, rawResponse };
+  }
+
   async runWorkflow(input: RowInput): Promise<WorkflowResult> {
     if (isMockMode()) return mockWorkflowResult(input);
     const rawResponse = await this.postWorkflow(input);
@@ -86,6 +185,38 @@ export class DifyService {
     }
   }
 
+  private async postNamedWorkflow(baseUrlValue: string | undefined, apiKeyValue: string | undefined, input: Record<string, unknown>, keyName: string): Promise<unknown> {
+    const baseUrl = normalizeBaseUrl(baseUrlValue || 'http://dify.qmniu.com/v1');
+    const apiKey = String(apiKeyValue || '').trim();
+    if (!apiKey) throw new Error(`未配置 ${keyName}`);
+    const response = await fetch(`${baseUrl}/workflows/run`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputs: input, response_mode: 'blocking', user: 'jianlai-dify-task-admin' }),
+      signal: AbortSignal.timeout(10 * 60 * 1000),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`Dify 调用失败：HTTP ${response.status} ${text.slice(0, 1200)}`);
+    return parseJson(text, 'Dify 返回非 JSON');
+  }
+
+  private async uploadStandardAsset(base64: string, mime: string, targetName: string, fallbackUrl: string): Promise<string> {
+    const url = String(process.env.COMPOSE_ASSET_UPLOAD_URL || '').trim();
+    if (!url) return fallbackUrl;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json', ...serviceAuthorization() },
+      body: JSON.stringify({ image_b64: base64, image_mime: mime, target_name: targetName, asset_type: 'standard' }),
+      signal: AbortSignal.timeout(120000),
+    });
+    const text = await response.text();
+    if (!response.ok) throw new Error(`标准图上传失败：HTTP ${response.status} ${text.slice(0, 1200)}`);
+    const parsed = parseJson(text, '标准图上传服务返回非 JSON');
+    const imageUrl = findImageUrl(parsed);
+    if (!imageUrl) throw new Error('标准图上传服务未返回公网图片地址');
+    return imageUrl;
+  }
+
   private async getWorkflowLogs(baseUrl: string, apiKey: string): Promise<unknown[]> {
     const response = await fetch(`${baseUrl}/workflows/logs?page=1&limit=50`, {
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -115,6 +246,17 @@ export class DifyService {
     const buffer = Buffer.from(await response.arrayBuffer());
     return { mime, base64: buffer.toString('base64') };
   }
+}
+
+function serviceAuthorization(): Record<string, string> {
+  const token = String(process.env.COMPOSE_SERVICE_TOKEN || '').trim();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function findImageUrl(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  const nested = isRecord(value.data) ? value.data : null;
+  return stringOrNull(value.image_url) || stringOrNull(value.url) || stringOrNull(nested?.image_url) || stringOrNull(nested?.url);
 }
 
 function normalizeBaseUrl(value: string): string {
@@ -207,6 +349,56 @@ function mockWorkflowResult(input: RowInput): WorkflowResult {
       data: { outputs: { result: `![${input.image_name}](${sourceImageUrl})` } },
     },
   };
+}
+
+function mockStandardResult(input: { item_name: string; standard_description: string }): StandardWorkflowResult {
+  const svg = mockSvg(input.item_name, input.standard_description, '标准形象', 1024, 1024);
+  const id = `mock-standard-${Date.now()}`;
+  return {
+    runId: id,
+    sourceImageUrl: `https://mock.local/${id}.svg`,
+    publicImageUrl: `https://mock.local/${id}.svg`,
+    imageMime: 'image/svg+xml',
+    imageBase64: Buffer.from(svg).toString('base64'),
+    visualAnchor: { subject_count: 1, silhouette: input.item_name, immutable: ['主体数量', '轮廓', '材质', '主色'] },
+    rawResponse: { workflow_run_id: id, data: { outputs: { standard_image: `https://mock.local/${id}.svg`, visual_anchor: '{}' } } },
+  };
+}
+
+function mockDimensionResult(input: RowInput & { standard_image_url: string }): DimensionWorkflowResult {
+  const svg = mockSvg(input.image_name, input.item_description, '维度原图', 768, 640);
+  const id = `mock-dimension-${Date.now()}`;
+  return {
+    runId: id,
+    sourceImageUrl: `https://mock.local/${id}.svg`,
+    imageMime: 'image/svg+xml',
+    imageBase64: Buffer.from(svg).toString('base64'),
+    pageTitle: input.image_name,
+    body: input.copywriting,
+    rawResponse: { workflow_run_id: id, data: { outputs: { dimension_image: `https://mock.local/${id}.svg`, page_title: input.image_name, body: input.copywriting } } },
+  };
+}
+
+function mockComposeResult(input: { targetName: string; body: string }): ComposeResult {
+  const svg = mockSvg(input.targetName, input.body, '最终图鉴', 768, 1024);
+  const id = `mock-compose-${Date.now()}`;
+  return {
+    sourceImageUrl: `https://mock.local/${id}.svg`,
+    imageMime: 'image/svg+xml',
+    imageBase64: Buffer.from(svg).toString('base64'),
+    rawResponse: { image_url: `https://mock.local/${id}.svg` },
+  };
+}
+
+function mockSvg(title: string, body: string, label: string, width: number, height: number): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <rect width="${width}" height="${height}" fill="#f5f7f4"/>
+  <rect x="36" y="36" width="${width - 72}" height="${height - 72}" fill="#e5eee9" stroke="#9caf9f"/>
+  <circle cx="${width / 2}" cy="${Math.round(height * 0.4)}" r="${Math.round(Math.min(width, height) * 0.2)}" fill="#294b42"/>
+  <text x="${width / 2}" y="${Math.round(height * 0.75)}" text-anchor="middle" font-family="sans-serif" font-size="36" fill="#20352f">${escapeXml(title)}</text>
+  <text x="${width / 2}" y="${Math.round(height * 0.82)}" text-anchor="middle" font-family="sans-serif" font-size="20" fill="#5f726a">${escapeXml(body).slice(0, 36)}</text>
+  <text x="${width / 2}" y="${height - 40}" text-anchor="middle" font-family="monospace" font-size="16" fill="#7d8b85">${label} / DIFY_MOCK</text>
+</svg>`;
 }
 
 function escapeXml(value: string): string {
