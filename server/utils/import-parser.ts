@@ -3,7 +3,7 @@ import type { ImportPreview, RowInput } from '../tasks/task.types.js';
 
 const HEADER_ALIASES: Record<keyof RowInput, string[]> = {
   image_name: ['image_name', '图片名称'],
-  item_description: ['item_description', '物品描述'],
+  item_description: ['item_description', '主体描述', '物品描述'],
   visual_requirements: ['visual_requirements', '画面要求'],
   copywriting: ['copywriting', '文案'],
 };
@@ -122,7 +122,7 @@ function valueAt(row: unknown[], index: number | undefined): string {
 function mapPreviewHeaders(headerRow: unknown[], indexByField: Record<keyof RowInput, number | undefined>): Record<keyof RowInput, string> {
   return {
     image_name: valueAt(headerRow, indexByField.image_name) || '图片名称',
-    item_description: valueAt(headerRow, indexByField.item_description) || '物品描述',
+    item_description: valueAt(headerRow, indexByField.item_description) || '主体描述',
     visual_requirements: valueAt(headerRow, indexByField.visual_requirements) || '画面要求',
     copywriting: valueAt(headerRow, indexByField.copywriting) || '文案',
   };

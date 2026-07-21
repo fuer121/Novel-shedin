@@ -8,7 +8,7 @@ export type RowInput = {
 export type TaskStatus = 'draft' | 'running' | 'succeeded' | 'partial_failed' | 'failed';
 export type ItemStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type AttemptStatus = 'pending' | 'running' | 'succeeded' | 'failed';
-export type SourceType = 'file' | 'paste' | 'mixed' | 'single';
+export type SourceType = 'file' | 'manual' | 'paste' | 'mixed' | 'single';
 export type WorkflowVersion = 'legacy' | 'v2';
 export type TaskPhase = 'legacy' | 'standard_pending' | 'standard_generating' | 'standard_review' | 'dimension_generating' | 'complete';
 
@@ -187,8 +187,12 @@ export async function regenerateItem(taskId: string, itemId: string): Promise<Ta
   return request(`/api/tasks/${taskId}/items/${itemId}/regenerate`, { method: 'POST' });
 }
 
-export async function regenerateRoleItem(roleId: string, taskId: string, itemId: string): Promise<TaskDetail> {
-  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/items/${itemId}/regenerate`, { method: 'POST' });
+export async function regenerateRoleItem(roleId: string, taskId: string, itemId: string, row?: RowInput): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/items/${itemId}/regenerate`, {
+    method: 'POST',
+    headers: row ? { 'Content-Type': 'application/json' } : undefined,
+    body: row ? JSON.stringify(row) : undefined,
+  });
 }
 
 export async function generateRoleStandard(roleId: string, taskId: string): Promise<TaskDetail> {
@@ -197,6 +201,18 @@ export async function generateRoleStandard(roleId: string, taskId: string): Prom
 
 export async function confirmRoleStandard(roleId: string, taskId: string, versionId: string): Promise<TaskDetail> {
   return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/standard/${versionId}/confirm-and-run`, { method: 'POST' });
+}
+
+export async function confirmRoleStandardOnly(roleId: string, taskId: string, versionId: string): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/standard/${versionId}/confirm`, { method: 'POST' });
+}
+
+export async function setRoleDimensionsAndRun(roleId: string, taskId: string, payload: { source_type: SourceType; rows: RowInput[] }): Promise<TaskDetail> {
+  return request(`/api/roles/${encodeURIComponent(roleId)}/tasks/${taskId}/dimensions/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function recomposeRoleItem(roleId: string, taskId: string, itemId: string): Promise<TaskDetail> {

@@ -1,0 +1,485 @@
+app:
+  description: 生成物品标准形象与结构化视觉锚点，供后续多维度插画统一引用
+  icon: 🏺
+  icon_background: '#E7F2ED'
+  mode: workflow
+  name: NYZ-标准物品形象生成
+  use_icon_as_answer_icon: false
+dependencies:
+- current_identifier: null
+  type: marketplace
+  value:
+    marketplace_plugin_unique_identifier: langgenius/deepseek:0.0.15@725407927b04e236212083d20e92830d60fa944e42cd357ef6902c160414f6f1
+    version: null
+kind: app
+version: 0.5.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - description: ECS 素材上传完整地址，例如 https://your-domain/jianlai-compose/assets/upload
+    id: standard-asset-upload-url
+    name: ASSET_UPLOAD_URL
+    selector:
+    - env
+    - ASSET_UPLOAD_URL
+    value: ''
+    value_type: string
+  - description: ECS 上传服务 Bearer Token
+    id: standard-compose-service-token
+    name: COMPOSE_SERVICE_TOKEN
+    selector:
+    - env
+    - COMPOSE_SERVICE_TOKEN
+    value: ''
+    value_type: secret
+  features:
+    file_upload:
+      enabled: false
+      allowed_file_extensions:
+      - .PNG
+      - .JPG
+      - .JPEG
+      - .WEBP
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      fileUploadConfig:
+        audio_file_size_limit: 600
+        batch_count_limit: 5
+        file_size_limit: 600
+        image_file_batch_limit: 10
+        image_file_size_limit: 600
+        single_chunk_attachment_limit: 10
+        video_file_size_limit: 600
+        workflow_file_upload_limit: 10
+      image:
+        enabled: false
+        number_limits: 1
+        transfer_methods:
+        - local_file
+        - remote_url
+      number_limits: 1
+    opening_statement: ''
+    retriever_resource:
+      enabled: false
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data: {isInLoop: false, sourceType: start, targetType: llm}
+      id: standard-start-prompt
+      source: '3100000000001'
+      sourceHandle: source
+      target: '3100000000002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: llm, targetType: code}
+      id: standard-prompt-parse
+      source: '3100000000002'
+      sourceHandle: source
+      target: '3100000000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: http-request}
+      id: standard-parse-generate
+      source: '3100000000003'
+      sourceHandle: source
+      target: '3100000000004'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: http-request, targetType: code}
+      id: standard-generate-extract
+      source: '3100000000004'
+      sourceHandle: source
+      target: '3100000000005'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: code}
+      id: standard-extract-upload
+      source: '3100000000005'
+      sourceHandle: source
+      target: '3100000000006'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: code}
+      id: standard-upload-validate
+      source: '3100000000006'
+      sourceHandle: source
+      target: '3100000000007'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: end}
+      id: standard-validate-end
+      source: '3100000000007'
+      sourceHandle: source
+      target: '3100000000008'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        title: 输入物品标准设定
+        type: start
+        variables:
+        - default: ''
+          hint: 物品在设定集中的正式名称
+          label: 物品名称
+          max_length: 100
+          options: []
+          placeholder: 例如：山水印
+          required: true
+          type: text-input
+          variable: item_name
+        - default: ''
+          hint: 固定主体数量、轮廓、比例、材质、颜色、纹样和关键部件
+          label: 标准物品描述
+          max_length: 100000
+          options: []
+          placeholder: 描述这件物品不可改变的视觉特征
+          required: true
+          type: paragraph
+          variable: standard_description
+      height: 194
+      id: '3100000000001'
+      position: {x: 40, y: 120}
+      positionAbsolute: {x: 40, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 生成标准图提示词与视觉锚点
+        type: llm
+        context:
+          enabled: false
+          variable_selector: []
+        model:
+          completion_params:
+            temperature: 0.1
+          mode: chat
+          name: deepseek-chat
+          provider: langgenius/deepseek/deepseek
+        prompt_template:
+        - id: standard-system-prompt
+          role: system
+          text: |-
+            你是《剑来》设定集的物品视觉设计师和 GPT-image-2 提示词工程师
+
+            根据物品名称和标准描述，输出一份可直接用于生成标准物品主体图的提示词，以及一份后续所有维度必须遵守的视觉锚点
+
+            物品名称：{{#3100000000001.item_name#}}
+            标准描述：{{#3100000000001.standard_description#}}
+
+            标准图要求
+            1. 只展示物品主体，完整无遮挡，不出现人物、手持者、文字、边框、图鉴底板和复杂场景
+            2. 采用中性浅色背景、清晰柔和光线和三分之二标准视角
+            3. 主体位于画面中心并保留呼吸空间，所有关键部件清晰可辨
+            4. 严格遵守描述中的主体数量、轮廓、长宽比例、材质、主色、纹样位置和关键部件
+            5. 风格为中式修仙设定集、东方幻想国漫画风、材质细节精致，禁止现代化和西式魔幻化
+            6. 图片规格 1024x1024
+
+            只输出合法 JSON，不要解释、Markdown 或代码块
+            {
+              "image_prompt": "完整的中文生图提示词",
+              "visual_anchor": {
+                "subject_count": "主体数量",
+                "silhouette": "不可改变的整体轮廓",
+                "proportions": "不可改变的比例",
+                "materials": ["主材质"],
+                "colors": ["主色和辅助色"],
+                "patterns": ["纹样及其固定位置"],
+                "key_parts": ["关键部件及相对位置"],
+                "immutable": ["后续维度绝对不可改变的项目"]
+              }
+            }
+        - id: standard-user-prompt
+          role: user
+          text: |-
+            物品名称：{{#3100000000001.item_name#}}
+            标准描述：{{#3100000000001.standard_description#}}
+        vision:
+          enabled: false
+      height: 88
+      id: '3100000000002'
+      position: {x: 380, y: 120}
+      positionAbsolute: {x: 380, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 解析标准图设计 JSON
+        type: code
+        code_language: python3
+        code: |-
+          import json
+          import re
+
+          def main(raw: str):
+              text = str(raw or "").strip()
+              text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+              text = re.sub(r"\s*```$", "", text)
+              try:
+                  data = json.loads(text)
+              except Exception:
+                  match = re.search(r"\{.*\}", text, re.S)
+                  if not match:
+                      raise ValueError("模型未返回可解析的标准图 JSON")
+                  data = json.loads(match.group(0))
+              prompt = str(data.get("image_prompt") or "").strip()
+              anchor = data.get("visual_anchor")
+              if not prompt or not isinstance(anchor, dict):
+                  raise ValueError("标准图 JSON 缺少 image_prompt 或 visual_anchor")
+              required = ("subject_count", "silhouette", "proportions", "materials", "colors", "patterns", "key_parts", "immutable")
+              missing = [key for key in required if key not in anchor]
+              if missing:
+                  raise ValueError("visual_anchor 缺少字段：" + ", ".join(missing))
+              return {
+                  "image_prompt": prompt,
+                  "visual_anchor": json.dumps(anchor, ensure_ascii=False, separators=(",", ":")),
+              }
+        outputs:
+          image_prompt: {children: null, type: string}
+          visual_anchor: {children: null, type: string}
+        variables:
+        - value_selector: ['3100000000002', text]
+          value_type: string
+          variable: raw
+      height: 52
+      id: '3100000000003'
+      position: {x: 720, y: 120}
+      positionAbsolute: {x: 720, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: GPT image 2 生成标准图
+        type: http-request
+        authorization:
+          config: null
+          type: no-auth
+        body:
+          data:
+          - id: standard-image-request
+            key: ''
+            type: text
+            value: |-
+              {
+                "app_id": "img2img-gen",
+                "inputs": {
+                  "prompt": {{#3100000000003.image_prompt#}},
+                  "neg_prompt": "人物，手，穿戴者，模特，复杂场景，文字，可读文字，英文，数字，水印，签名，logo，边框，图鉴底板，海报排版，透明底，主体裁切，重复主体，变形，模糊，低分辨率，过暗，过曝，现代科技，西式魔幻",
+                  "ref_image_urls": "",
+                  "width": "1024",
+                  "height": "1024",
+                  "num_images_per_prompt": "1",
+                  "quality": "medium",
+                  "response_format": "b64_json",
+                  "output_format": "jpeg",
+                  "gen_user": "system",
+                  "output_compression": "50",
+                  "image_gen_timeout": "360"
+                },
+                "stream": false
+              }
+          type: json
+        headers: |-
+          accept:application/json
+          Content-Type:application/json
+        method: POST
+        params: ''
+        retry_config:
+          max_retries: 1
+          retry_enabled: true
+          retry_interval: 1000
+        ssl_verify: true
+        timeout:
+          max_connect_timeout: 30
+          max_read_timeout: 420
+          max_write_timeout: 30
+        url: https://api-ai-flow-t2.qmniu.com/api/v1/run
+        variables: []
+      height: 108
+      id: '3100000000004'
+      position: {x: 1060, y: 120}
+      positionAbsolute: {x: 1060, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 提取标准图 base64
+        type: code
+        code_language: python3
+        code: |-
+          import json
+
+          def first_image(value):
+              if isinstance(value, str):
+                  text = value.strip()
+                  if text.startswith("data:image/") and "," in text:
+                      return text.split(",", 1)[1]
+                  return text
+              if isinstance(value, list):
+                  for item in value:
+                      found = first_image(item)
+                      if found:
+                          return found
+              if isinstance(value, dict):
+                  for key in ("b64_json", "base64", "image_b64"):
+                      found = first_image(value.get(key))
+                      if found:
+                          return found
+                  for key in ("images_b64", "data", "result", "output"):
+                      found = first_image(value.get(key))
+                      if found:
+                          return found
+              return ""
+
+          def main(raw: str):
+              data = json.loads(raw)
+              image_b64 = first_image(data)
+              if not image_b64 or image_b64.startswith("http"):
+                  raise ValueError("生图网关未返回可上传的 base64 图片")
+              return {"image_b64": image_b64, "image_mime": "image/jpeg"}
+        outputs:
+          image_b64: {children: null, type: string}
+          image_mime: {children: null, type: string}
+        variables:
+        - value_selector: ['3100000000004', body]
+          value_type: string
+          variable: raw
+      height: 52
+      id: '3100000000005'
+      position: {x: 1400, y: 120}
+      positionAbsolute: {x: 1400, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 上传标准图至 ECS
+        type: code
+        code_language: python3
+        code: |-
+          import json
+          import urllib.error
+          import urllib.request
+
+          def main(image_b64: str, image_mime: str, target_name: str, upload_url: str, token: str):
+              url = str(upload_url or "").strip()
+              if not url.startswith(("http://", "https://")):
+                  raise ValueError("ASSET_UPLOAD_URL 未配置或格式错误")
+              payload = json.dumps({
+                  "image_b64": image_b64,
+                  "image_mime": image_mime,
+                  "target_name": target_name,
+                  "asset_type": "standard",
+              }, ensure_ascii=False).encode("utf-8")
+              request = urllib.request.Request(url, data=payload, headers={
+                  "accept": "application/json",
+                  "Content-Type": "application/json",
+                  "Authorization": "Bearer " + str(token or "").strip(),
+              }, method="POST")
+              try:
+                  with urllib.request.urlopen(request, timeout=120) as response:
+                      body = response.read().decode("utf-8")
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")
+                  raise ValueError("ECS 标准图上传失败：" + detail[:1200])
+              return {"body": body}
+        outputs:
+          body: {children: null, type: string}
+        variables:
+        - value_selector: ['3100000000005', image_b64]
+          value_type: string
+          variable: image_b64
+        - value_selector: ['3100000000005', image_mime]
+          value_type: string
+          variable: image_mime
+        - value_selector: ['3100000000001', item_name]
+          value_type: string
+          variable: target_name
+        - value_selector: [env, ASSET_UPLOAD_URL]
+          value_type: string
+          variable: upload_url
+        - value_selector: [env, COMPOSE_SERVICE_TOKEN]
+          value_type: string
+          variable: token
+      height: 52
+      id: '3100000000006'
+      position: {x: 1740, y: 120}
+      positionAbsolute: {x: 1740, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 校验标准图公网地址
+        type: code
+        code_language: python3
+        code: |-
+          import json
+
+          def main(raw: str):
+              data = json.loads(raw)
+              nested = data.get("data") if isinstance(data.get("data"), dict) else {}
+              image_url = str(data.get("image_url") or nested.get("image_url") or "").strip()
+              if not image_url.startswith(("http://", "https://")):
+                  raise ValueError("ECS 上传服务未返回合法 image_url")
+              return {"standard_image": image_url}
+        outputs:
+          standard_image: {children: null, type: string}
+        variables:
+        - value_selector: ['3100000000006', body]
+          value_type: string
+          variable: raw
+      height: 52
+      id: '3100000000007'
+      position: {x: 2080, y: 120}
+      positionAbsolute: {x: 2080, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 输出标准形象
+        type: end
+        outputs:
+        - value_selector: ['3100000000007', standard_image]
+          value_type: string
+          variable: standard_image
+        - value_selector: ['3100000000003', visual_anchor]
+          value_type: string
+          variable: visual_anchor
+      height: 114
+      id: '3100000000008'
+      position: {x: 2420, y: 120}
+      positionAbsolute: {x: 2420, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    viewport:
+      x: 40
+      y: 250
+      zoom: 0.55
+  rag_pipeline_variables: []

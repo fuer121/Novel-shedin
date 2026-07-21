@@ -57,8 +57,8 @@ export class TaskController {
   }
 
   @Post('roles/:roleId/tasks/:taskId/items/:itemId/regenerate')
-  regenerateRoleItem(@Param('roleId') roleId: string, @Param('taskId') taskId: string, @Param('itemId') itemId: string) {
-    return this.taskService.regenerate(taskId, itemId, roleId);
+  regenerateRoleItem(@Param('roleId') roleId: string, @Param('taskId') taskId: string, @Param('itemId') itemId: string, @Body() body: Partial<RowInput>) {
+    return this.taskService.regenerate(taskId, itemId, roleId, hasRowInput(body) ? body as RowInput : undefined);
   }
 
   @Post('roles/:roleId/tasks/:taskId/standard/generate')
@@ -69,6 +69,16 @@ export class TaskController {
   @Post('roles/:roleId/tasks/:taskId/standard/:versionId/confirm-and-run')
   confirmRoleStandard(@Param('roleId') roleId: string, @Param('taskId') taskId: string, @Param('versionId') versionId: string) {
     return this.taskService.confirmStandardAndRun(taskId, versionId, roleId);
+  }
+
+  @Post('roles/:roleId/tasks/:taskId/standard/:versionId/confirm')
+  confirmRoleStandardOnly(@Param('roleId') roleId: string, @Param('taskId') taskId: string, @Param('versionId') versionId: string) {
+    return this.taskService.confirmStandard(taskId, versionId, roleId);
+  }
+
+  @Post('roles/:roleId/tasks/:taskId/dimensions/run')
+  setRoleDimensionsAndRun(@Param('roleId') roleId: string, @Param('taskId') taskId: string, @Body() body: { source_type?: SourceType; rows: RowInput[] }) {
+    return this.taskService.setDimensionsAndRun(taskId, body, roleId);
   }
 
   @Post('roles/:roleId/tasks/:taskId/items/:itemId/recompose')
@@ -102,8 +112,8 @@ export class TaskController {
   }
 
   @Post('tasks/:taskId/items/:itemId/regenerate')
-  regenerate(@Param('taskId') taskId: string, @Param('itemId') itemId: string) {
-    return this.taskService.regenerate(taskId, itemId);
+  regenerate(@Param('taskId') taskId: string, @Param('itemId') itemId: string, @Body() body: Partial<RowInput>) {
+    return this.taskService.regenerate(taskId, itemId, undefined, hasRowInput(body) ? body as RowInput : undefined);
   }
 
   @Post('tasks/:taskId/standard/generate')
@@ -114,6 +124,16 @@ export class TaskController {
   @Post('tasks/:taskId/standard/:versionId/confirm-and-run')
   confirmStandard(@Param('taskId') taskId: string, @Param('versionId') versionId: string) {
     return this.taskService.confirmStandardAndRun(taskId, versionId);
+  }
+
+  @Post('tasks/:taskId/standard/:versionId/confirm')
+  confirmStandardOnly(@Param('taskId') taskId: string, @Param('versionId') versionId: string) {
+    return this.taskService.confirmStandard(taskId, versionId);
+  }
+
+  @Post('tasks/:taskId/dimensions/run')
+  setDimensionsAndRun(@Param('taskId') taskId: string, @Body() body: { source_type?: SourceType; rows: RowInput[] }) {
+    return this.taskService.setDimensionsAndRun(taskId, body);
   }
 
   @Post('tasks/:taskId/items/:itemId/recompose')
@@ -144,4 +164,8 @@ export class TaskController {
     res.setHeader('Content-Type', image.mime);
     res.send(image.buffer);
   }
+}
+
+function hasRowInput(body: Partial<RowInput> | undefined): boolean {
+  return Boolean(body && Object.keys(body).length);
 }

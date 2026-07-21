@@ -12,7 +12,9 @@ import {
   MagicWand,
   PencilSimple,
   Play,
+  Plus,
   Table,
+  Trash,
   UserPlus,
   Users,
   WarningCircle,
@@ -23,6 +25,7 @@ import {
   createRoleSingleRun,
   createRoleTask,
   confirmRoleStandard,
+  confirmRoleStandardOnly,
   generateRoleStandard,
   getSystemCapabilities,
   getRoleTask,
@@ -33,7 +36,7 @@ import {
   regenerateRoleItem,
   renameRole,
   runRoleTask,
-  type ImportPreview,
+  setRoleDimensionsAndRun,
   type RoleSummary,
   type RowInput,
   type SourceType,
@@ -43,6 +46,7 @@ import {
   type TaskStatus,
   type TaskSummary,
 } from './api';
+import { appendDimensionDrafts, dimensionSource, isDuplicateDimension, type DimensionDraft } from './dimension-drafts';
 
 type Mode = 'batch' | 'single';
 
@@ -64,14 +68,18 @@ export function App() {
   const [activeTask, setActiveTask] = useState<TaskDetail | null>(null);
   const [selectedItemId, setSelectedItemId] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [batchTaskName, setBatchTaskName] = useState(defaultTaskName('批量'));
-  const [batchItemName, setBatchItemName] = useState('');
+  const [regenerateItem, setRegenerateItem] = useState<TaskItemView | null>(null);
   const [batchStandardDescription, setBatchStandardDescription] = useState('');
-  const [singleTaskName, setSingleTaskName] = useState(defaultTaskName('单个'));
   const [singleItemName, setSingleItemName] = useState('老龙袍');
   const [singleStandardDescription, setSingleStandardDescription] = useState('黑金色中式修仙法袍，宽袍大袖，交领层叠，玄墨丝绸质感，暗金滚边，袍面绣有九条云海金龙。');
-  const [importSource, setImportSource] = useState<SourceType>('file');
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [dimensionDrafts, setDimensionDrafts] = useState<DimensionDraft[]>([]);
+  const [dimensionHeaders, setDimensionHeaders] = useState<Record<keyof RowInput, string>>({
+    image_name: '图片名称',
+    item_description: '主体描述',
+    visual_requirements: '画面要求',
+    copywriting: '文案',
+  });
+  const [dimensionIssues, setDimensionIssues] = useState<string[]>([]);
   const [singleRow, setSingleRow] = useState<RowInput>({
     image_name: '基础信息',
     item_description: '黑金色中式修仙法袍，宽袍大袖，交领层叠，暗金滚边',
@@ -225,39 +233,83 @@ export function App() {
   async function handlePreviewFile(file?: File | null) {
     if (!file) return;
     await withBusy(async () => {
-      setImportSource('file');
-      setPreview(await previewFile(file));
-      setMessage('文件已解析，确认行数后即可开始生成');
+      const parsed = await previewFile(file);
+      let duplicateCount = 0;
+      setDimensionDrafts((current) => {
+        const merged = appendDimensionDrafts(current, parsed.rows, 'file');
+        duplicateCount = merged.duplicateCount;
+        return merged.drafts;
+      });
+      setDimensionHeaders(parsed.headers);
+      setDimensionIssues([...parsed.errors, ...parsed.warnings]);
+      setMessage(duplicateCount ? `文件已解析，已跳过 ${duplicateCount} 条重复维度` : '文件已解析，确认维度后即可开始生成');
     });
+  }
+
+  function handleSaveDimension(row: RowInput, editingId?: string) {
+    if (isDuplicateDimension(dimensionDrafts, row, editingId)) {
+      setMessage('该维度描述已存在');
+      return false;
+    }
+    if (editingId) {
+      setDimensionDrafts((current) => current.map((draft) => draft.id === editingId ? { ...draft, row } : draft));
+      setMessage('维度描述已更新');
+    } else {
+      setDimensionDrafts((current) => appendDimensionDrafts(current, [row], 'manual').drafts);
+      setMessage('已添加到待生成列表');
+    }
+    return true;
+  }
+
+  function handleDeleteDimension(id: string) {
+    setDimensionDrafts((current) => current.filter((draft) => draft.id !== id));
+    setMessage('已移除该维度');
   }
 
   async function handleBatchStart() {
     if (!activeRole) return;
-    if (!preview?.rows.length) {
-      setMessage('请先上传 Excel/CSV 文件');
-      return;
-    }
-    if (!batchItemName.trim() || !batchStandardDescription.trim()) {
-      setMessage('请填写物品名称和标准物品描述');
+    if (!batchStandardDescription.trim()) {
+      setMessage('请填写标准主体描述');
       return;
     }
     await withBusy(async () => {
       const created = await createRoleTask(activeRole.id, {
-        name: batchTaskName,
-        item_name: batchItemName.trim(),
+        name: defaultTaskName('批量', descriptionLabel(batchStandardDescription)),
+        item_name: '主体',
         standard_description: batchStandardDescription.trim(),
-        source_type: importSource,
-        rows: preview.rows,
+        source_type: 'file',
+        rows: [],
       });
       const queued = await generateRoleStandard(activeRole.id, created.id);
       setActiveTask(queued);
       setSelectedItemId(queued.items[0]?.id || '');
-      setPreview(null);
-      setBatchTaskName(defaultTaskName('批量'));
-      setBatchItemName('');
       setBatchStandardDescription('');
       await refreshTasks(queued.id, activeRole.id);
       setMessage('正在生成标准形象，完成后请先确认');
+    });
+  }
+
+  async function handleDimensionStart() {
+    if (!activeTask || !activeRole) return;
+    if (!activeTask.active_standard_version_id) {
+      setMessage('请先确认左侧的标准形象');
+      return;
+    }
+    if (!dimensionDrafts.length) {
+      setMessage('请上传文件或手动添加维度描述');
+      return;
+    }
+    await withBusy(async () => {
+      const next = await setRoleDimensionsAndRun(activeRole.id, activeTask.id, {
+        source_type: dimensionSource(dimensionDrafts),
+        rows: dimensionDrafts.map((draft) => draft.row),
+      });
+      setActiveTask(next);
+      setSelectedItemId(next.items[0]?.id || '');
+      setDimensionDrafts([]);
+      setDimensionIssues([]);
+      await refreshTasks(next.id, activeRole.id);
+      setMessage('多维度任务已开始生成');
     });
   }
 
@@ -265,23 +317,22 @@ export function App() {
     if (!activeRole) return;
     const row = normalizeSingleRow(singleRow);
     if (!row) {
-      setMessage('请填写图片名称、物品描述和文案');
+      setMessage('请填写图片名称、主体描述和文案');
       return;
     }
     if (!singleItemName.trim() || !singleStandardDescription.trim()) {
-      setMessage('请填写物品名称和标准物品描述');
+      setMessage('请填写主体名称和标准主体描述');
       return;
     }
     await withBusy(async () => {
       const queued = await createRoleSingleRun(activeRole.id, {
-        name: singleTaskName,
+        name: defaultTaskName('单个', singleItemName),
         item_name: singleItemName.trim(),
         standard_description: singleStandardDescription.trim(),
         row,
       });
       setActiveTask(queued);
       setSelectedItemId(queued.items[0]?.id || '');
-      setSingleTaskName(defaultTaskName('单个'));
       await refreshTasks(queued.id, activeRole.id);
       setMessage('正在生成标准形象，完成后请先确认');
     });
@@ -297,13 +348,15 @@ export function App() {
     });
   }
 
-  async function handleRegenerate(item: TaskItemView) {
+  async function handleRegenerate(item: TaskItemView, row: RowInput) {
     if (!activeTask || !activeRole) return;
     await withBusy(async () => {
-      const next = await regenerateRoleItem(activeRole.id, activeTask.id, item.id);
+      const next = await regenerateRoleItem(activeRole.id, activeTask.id, item.id, row);
       setActiveTask(next);
       setSelectedItemId(item.id);
+      setRegenerateItem(null);
       await refreshTasks(activeTask.id, activeRole.id);
+      setMessage('已使用更新后的描述重新生成');
     });
   }
 
@@ -320,10 +373,12 @@ export function App() {
   async function handleConfirmStandard(versionId: string) {
     if (!activeTask || !activeRole) return;
     await withBusy(async () => {
-      const next = await confirmRoleStandard(activeRole.id, activeTask.id, versionId);
+      const next = mode === 'batch'
+        ? await confirmRoleStandardOnly(activeRole.id, activeTask.id, versionId)
+        : await confirmRoleStandard(activeRole.id, activeTask.id, versionId);
       setActiveTask(next);
       await refreshTasks(next.id, activeRole.id);
-      setMessage('标准形象已确认，全部维度开始生成');
+      setMessage(mode === 'batch' ? '标准形象已确认，请在右侧上传维度文件' : '标准形象已确认，正在生成图片');
     });
   }
 
@@ -370,7 +425,7 @@ export function App() {
               <div className="brand-mark">剑</div>
               <div>
                 <h1>设定集生图工作台</h1>
-                <p>{runningCount ? `${activeRole.name} · ${runningCount} 个任务正在生成` : `${activeRole.name} · 运营物品图生成与结果回看`}</p>
+                <p>{runningCount ? `${activeRole.name} · ${runningCount} 个任务正在生成` : `${activeRole.name} · 运营主体图生成与结果回看`}</p>
               </div>
             </div>
             <ModeSwitch mode={mode} onChange={setMode} />
@@ -402,18 +457,15 @@ export function App() {
                   transition={spring}
                 >
                     <BatchComposer
+                      activeTask={displayedTask}
                       capabilities={capabilities}
-                      itemName={batchItemName}
                       standardDescription={batchStandardDescription}
                       busy={busy}
                       message={message}
-                      preview={preview}
-                      taskName={batchTaskName}
-                      onFile={handlePreviewFile}
                       onStart={handleBatchStart}
-                      onItemNameChange={setBatchItemName}
+                      onConfirmStandard={(versionId) => void handleConfirmStandard(versionId)}
+                      onGenerateStandard={() => void handleGenerateStandard()}
                       onStandardDescriptionChange={setBatchStandardDescription}
-                      onTaskNameChange={setBatchTaskName}
                     />
                 </motion.section>
               ) : (
@@ -430,12 +482,10 @@ export function App() {
                     capabilities={capabilities}
                     message={message}
                     row={singleRow}
-                    taskName={singleTaskName}
                     itemName={singleItemName}
                     standardDescription={singleStandardDescription}
                     onRun={handleSingleRun}
                     onRowChange={setSingleRow}
-                    onTaskNameChange={setSingleTaskName}
                     onItemNameChange={setSingleItemName}
                     onStandardDescriptionChange={setSingleStandardDescription}
                   />
@@ -448,11 +498,21 @@ export function App() {
               busy={busy}
               mode={mode}
               selectedItem={selectedItem}
+              capabilities={capabilities}
+              drafts={dimensionDrafts}
+              headers={dimensionHeaders}
+              issues={dimensionIssues}
+              message={message}
+              onDeleteDraft={handleDeleteDimension}
+              onSaveDraft={handleSaveDimension}
+              onFile={handlePreviewFile}
+              onRequireStandard={() => setMessage('请先生成并确认主体形象')}
+              onStartDimensions={() => void handleDimensionStart()}
               onContinue={() => void handleContinueTask()}
               onConfirmStandard={(versionId) => void handleConfirmStandard(versionId)}
               onGenerateStandard={() => void handleGenerateStandard()}
               onRecompose={(item) => void handleRecompose(item)}
-              onRegenerate={(item) => void handleRegenerate(item)}
+              onRegenerate={setRegenerateItem}
               onSelectItem={setSelectedItemId}
             />
           </section>
@@ -466,6 +526,12 @@ export function App() {
               setHistoryOpen(false);
               void loadTask(task.id);
             }}
+          />
+          <RegenerateDialog
+            busy={busy}
+            item={regenerateItem}
+            onClose={() => setRegenerateItem(null)}
+            onSubmit={(item, row) => void handleRegenerate(item, row)}
           />
         </>
       )}
@@ -602,61 +668,47 @@ function ModeSwitch({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
 }
 
 function BatchComposer(props: {
+  activeTask: TaskDetail | null;
   busy: boolean;
   capabilities: SystemCapabilities | null;
-  itemName: string;
   message: string;
-  preview: ImportPreview | null;
   standardDescription: string;
-  taskName: string;
-  onFile: (file?: File | null) => void;
-  onItemNameChange: (value: string) => void;
   onStart: () => void;
+  onConfirmStandard: (versionId: string) => void;
+  onGenerateStandard: () => void;
   onStandardDescriptionChange: (value: string) => void;
-  onTaskNameChange: (value: string) => void;
 }) {
   return (
     <>
       <PanelIntro
-        eyebrow="批量入口"
-        title="先确定一个物品，再展开多个维度"
-        description="标准形象确认后，表格中的维度才会批量生成"
+        eyebrow="标准形象"
+        title="生成标准主体"
+        description="输入稳定、完整的主体描述，生成后确认标准形象"
         icon={<Images size={24} weight="duotone" />}
       />
       <div className="field-stack">
-        <label htmlFor="batch-task-name">任务名称</label>
-        <input id="batch-task-name" value={props.taskName} onChange={(event) => props.onTaskNameChange(event.target.value)} />
-      </div>
-      <div className="field-stack">
-        <label htmlFor="batch-item-name">物品名称</label>
-        <input id="batch-item-name" value={props.itemName} placeholder="例如：山水印" onChange={(event) => props.onItemNameChange(event.target.value)} />
-      </div>
-      <div className="field-stack">
-        <label htmlFor="batch-standard-description">标准物品描述</label>
         <textarea
           id="batch-standard-description"
+          aria-label="标准主体描述"
           value={props.standardDescription}
           placeholder="描述固定轮廓、数量、材质、主色、纹样位置和关键部件"
           onChange={(event) => props.onStandardDescriptionChange(event.target.value)}
         />
       </div>
 
-      <div className="import-strip">
-        <label className="upload-button">
-          <FileArrowUp size={18} weight="bold" />
-          上传 Excel/CSV 自动解析
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => props.onFile(event.target.files?.[0])} />
-        </label>
-      </div>
-
-      <PreviewSummary preview={props.preview} />
       {props.capabilities && !props.capabilities.three_stage_ready && <ConfigurationNotice missing={props.capabilities.missing} />}
-      <InlineMessage message={props.message} />
-
-      <button className="primary-button" onClick={props.onStart} disabled={props.busy || !props.preview?.rows.length || props.capabilities?.three_stage_ready === false}>
+      <button className="primary-button" onClick={props.onStart} disabled={props.busy || !props.standardDescription.trim() || props.capabilities?.three_stage_ready === false}>
         <MagicWand size={18} weight="bold" />
         生成标准形象
       </button>
+      {props.activeTask?.workflow_version === 'v2' && (
+        <StandardReview
+          busy={props.busy}
+          task={props.activeTask}
+          onConfirm={props.onConfirmStandard}
+          onGenerate={props.onGenerateStandard}
+        />
+      )}
     </>
   );
 }
@@ -668,11 +720,9 @@ function SingleComposer(props: {
   message: string;
   row: RowInput;
   standardDescription: string;
-  taskName: string;
   onItemNameChange: (value: string) => void;
   onRun: () => void;
   onRowChange: (row: RowInput) => void;
-  onTaskNameChange: (value: string) => void;
   onStandardDescriptionChange: (value: string) => void;
 }) {
   function update(key: keyof RowInput, value: string) {
@@ -684,19 +734,15 @@ function SingleComposer(props: {
       <PanelIntro
         eyebrow="单个入口"
         title="从标准形象生成一个维度"
-        description="单个任务同样需要先确认物品标准形象"
+        description="单个任务同样需要先确认主体标准形象"
         icon={<ImageSquare size={24} weight="duotone" />}
       />
       <div className="field-stack">
-        <label htmlFor="single-task-name">任务名称</label>
-        <input id="single-task-name" value={props.taskName} onChange={(event) => props.onTaskNameChange(event.target.value)} />
-      </div>
-      <div className="field-stack">
-        <label htmlFor="single-item-name">物品名称</label>
+        <label htmlFor="single-item-name">主体名称</label>
         <input id="single-item-name" value={props.itemName} onChange={(event) => props.onItemNameChange(event.target.value)} />
       </div>
       <div className="field-stack">
-        <label htmlFor="single-standard-description">标准物品描述</label>
+        <label htmlFor="single-standard-description">标准主体描述</label>
         <textarea id="single-standard-description" value={props.standardDescription} onChange={(event) => props.onStandardDescriptionChange(event.target.value)} />
       </div>
       <div className="field-stack">
@@ -754,23 +800,33 @@ function PanelIntro({ description, eyebrow, icon, title }: { description: string
 function ResultWorkspace(props: {
   activeTask: TaskDetail | null;
   busy: boolean;
+  capabilities: SystemCapabilities | null;
+  drafts: DimensionDraft[];
+  headers: Record<keyof RowInput, string>;
+  issues: string[];
+  message: string;
   mode: Mode;
   selectedItem: TaskItemView | null;
   onConfirmStandard: (versionId: string) => void;
   onContinue: () => void;
+  onDeleteDraft: (id: string) => void;
   onGenerateStandard: () => void;
+  onFile: (file?: File | null) => void;
   onRecompose: (item: TaskItemView) => void;
+  onRequireStandard: () => void;
+  onSaveDraft: (row: RowInput, editingId?: string) => boolean;
   onRegenerate: (item: TaskItemView) => void;
   onSelectItem: (itemId: string) => void;
+  onStartDimensions: () => void;
 }) {
   const task = props.activeTask;
   const canContinue = Boolean(task && task.workflow_version === 'v2' && task.active_standard_version_id && task.phase === 'complete' && task.success_count < task.total_count);
 
   return (
     <section className="result-workspace">
-      <div className="result-header">
+      {props.mode === 'single' && <div className="result-header">
         <div>
-          <span className="section-kicker">{props.mode === 'batch' ? '批量结果' : '单个结果'}</span>
+          <span className="section-kicker">单个结果</span>
           <h2>{task?.name || '等待生成结果'}</h2>
         </div>
         {task ? (
@@ -784,24 +840,53 @@ function ResultWorkspace(props: {
             )}
           </div>
         ) : null}
-      </div>
+      </div>}
 
       {!task ? (
-        <EmptyResult />
+        props.mode === 'batch' ? (
+          <DimensionImporter
+            active={false}
+            busy={props.busy}
+            capabilities={props.capabilities}
+            drafts={props.drafts}
+            headers={props.headers}
+            issues={props.issues}
+            message={props.message}
+            onDeleteDraft={props.onDeleteDraft}
+            onFile={props.onFile}
+            onRequireStandard={props.onRequireStandard}
+            onSaveDraft={props.onSaveDraft}
+            onStart={props.onStartDimensions}
+          />
+        ) : <EmptyResult />
       ) : (
         <>
-          <TaskMeter task={task} />
-          {task.workflow_version === 'legacy' ? (
-            <div className="legacy-notice">历史流程任务仅支持结果回看</div>
-          ) : (
+          {props.mode === 'single' && task.total_count > 0 && <TaskMeter task={task} />}
+          {task.workflow_version !== 'legacy' && props.mode === 'single' ? (
             <StandardReview
               busy={props.busy}
               task={task}
               onConfirm={props.onConfirmStandard}
               onGenerate={props.onGenerateStandard}
             />
+          ) : null}
+          {props.mode === 'batch' && (
+            <DimensionImporter
+              active={task.workflow_version === 'v2' && Boolean(task.active_standard_version_id)}
+              busy={props.busy}
+              capabilities={props.capabilities}
+              drafts={props.drafts}
+              headers={props.headers}
+              issues={props.issues}
+              message={props.message}
+              onDeleteDraft={props.onDeleteDraft}
+              onFile={props.onFile}
+              onRequireStandard={props.onRequireStandard}
+              onSaveDraft={props.onSaveDraft}
+              onStart={props.onStartDimensions}
+            />
           )}
-          {(task.workflow_version === 'legacy' || task.active_standard_version_id) && (
+          {task.items.length > 0 && (task.workflow_version === 'legacy' || task.active_standard_version_id) && (
             <div className="result-layout">
               <DetailPanel item={props.selectedItem} />
               <ResultGallery
@@ -826,33 +911,211 @@ function StandardReview({ busy, onConfirm, onGenerate, task }: { busy: boolean; 
   const active = task.standard_versions.find((version) => version.id === task.active_standard_version_id);
   return (
     <section className="standard-review">
-      <div className="standard-copy">
-        <span className="section-kicker">标准形象</span>
-        <h3>{task.item_name}</h3>
-        <p>{task.standard_description}</p>
-        <div className="standard-meta">
-              <StatusBadge status={generating ? 'standard_generating' : latest?.status || task.phase} />
-          {latest && <span>版本 {latest.version_no}</span>}
-          {active && <span>当前采用版本 {active.version_no}</span>}
-        </div>
-        {latest?.error && <p className="error-text">{latest.error}</p>}
-        <div className="standard-actions">
-          <button className="soft-button compact" onClick={onGenerate} disabled={busy || generating}>
-            <ArrowClockwise size={16} weight="bold" />
-            {latest ? '重新生成标准图' : '生成标准图'}
-          </button>
-          {latest?.status === 'ready' && (
-            <button className="primary-button compact" onClick={() => onConfirm(latest.id)} disabled={busy}>
-              <Check size={16} weight="bold" />
-              确认并开始生成
-            </button>
-          )}
+      <div className="standard-review-head">
+        <div>
+          <span className="section-kicker">标准形象</span>
+          <div className="standard-meta">
+            <StatusBadge status={generating ? 'standard_generating' : latest?.status || task.phase} />
+            {latest && <span>版本 {latest.version_no}</span>}
+            {active && <span>当前采用版本 {active.version_no}</span>}
+          </div>
         </div>
       </div>
+      {latest?.error && <p className="error-text">{latest.error}</p>}
       <div className="standard-stage">
         {latest?.image_url ? <img src={latest.image_url} alt={`${task.item_name} 标准形象`} /> : <ImagePlaceholder status={generating ? 'running' : 'pending'} large />}
       </div>
+      <div className="standard-actions">
+        <button className="soft-button compact" onClick={onGenerate} disabled={busy || generating}>
+          <ArrowClockwise size={16} weight="bold" />
+          {latest ? '重新生成标准图' : '生成标准图'}
+        </button>
+        {latest?.status === 'ready' && (
+          <button className="primary-button compact" onClick={() => onConfirm(latest.id)} disabled={busy}>
+            <Check size={16} weight="bold" />
+            确认标准形象
+          </button>
+        )}
+      </div>
+      <div className="standard-description">
+        {task.item_name !== '主体' && <h3>{task.item_name}</h3>}
+        <div className="standard-description-scroll" tabIndex={0} aria-label="标准主体描述">
+          <p>{task.standard_description}</p>
+        </div>
+      </div>
     </section>
+  );
+}
+
+function DimensionImporter({ active, busy, capabilities, drafts, headers, issues, message, onDeleteDraft, onFile, onRequireStandard, onSaveDraft, onStart }: {
+  active: boolean;
+  busy: boolean;
+  capabilities: SystemCapabilities | null;
+  drafts: DimensionDraft[];
+  headers: Record<keyof RowInput, string>;
+  issues: string[];
+  message: string;
+  onDeleteDraft: (id: string) => void;
+  onFile: (file?: File | null) => void;
+  onRequireStandard: () => void;
+  onSaveDraft: (row: RowInput, editingId?: string) => boolean;
+  onStart: () => void;
+}) {
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState('');
+  const [form, setForm] = useState<RowInput>(EMPTY_ROW);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (!active) closeForm();
+  }, [active]);
+
+  function closeForm() {
+    setFormOpen(false);
+    setEditingId('');
+    setForm(EMPTY_ROW);
+    setFormError('');
+  }
+
+  function openManual() {
+    if (!active) {
+      onRequireStandard();
+      return;
+    }
+    setEditingId('');
+    setForm(EMPTY_ROW);
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function editDraft(draft: DimensionDraft) {
+    setEditingId(draft.id);
+    setForm(draft.row);
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function submitForm() {
+    const row = normalizeManualDimension(form);
+    if (!row) {
+      setFormError('请填写图片名称、主体描述和文案');
+      return;
+    }
+    if (onSaveDraft(row, editingId || undefined)) closeForm();
+  }
+
+  function updateForm(key: keyof RowInput, value: string) {
+    setForm((current) => ({ ...current, [key]: value }));
+    setFormError('');
+  }
+
+  return (
+    <section className="dimension-importer">
+      <PanelIntro
+        eyebrow="多维度生成"
+        title="上传多维度主体"
+        description={active ? '标准形象已确认，可以导入各维度描述并开始生成' : '确认左侧标准形象后，再导入维度描述'}
+        icon={<Table size={24} weight="duotone" />}
+      />
+      <div className="import-strip">
+        {active ? (
+          <label className="upload-button">
+            <FileArrowUp size={18} weight="bold" />
+            上传 Excel/CSV 维度文件
+            <input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFile(event.target.files?.[0])} />
+          </label>
+        ) : (
+          <button type="button" className="upload-button locked" onClick={onRequireStandard}>
+            <FileArrowUp size={18} weight="bold" />
+            上传 Excel/CSV 维度文件
+          </button>
+        )}
+        <button type="button" className={`soft-button ${active ? '' : 'locked'}`} onClick={openManual}>
+          <Plus size={18} weight="bold" />
+          手动添加
+        </button>
+      </div>
+      <AnimatePresence initial={false}>
+        {formOpen && (
+          <motion.div className="manual-dimension-form" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
+            <div className="manual-form-scroll">
+              <div className="manual-form-grid">
+                <div className="field-stack">
+                  <label htmlFor="manual-image-name">图片名称</label>
+                  <input id="manual-image-name" value={form.image_name} onChange={(event) => updateForm('image_name', event.target.value)} />
+                </div>
+                <div className="field-stack">
+                  <label htmlFor="manual-item-description">主体描述</label>
+                  <textarea id="manual-item-description" value={form.item_description} onChange={(event) => updateForm('item_description', event.target.value)} />
+                </div>
+                <div className="field-stack">
+                  <label htmlFor="manual-visual-requirements">画面要求</label>
+                  <textarea id="manual-visual-requirements" value={form.visual_requirements} onChange={(event) => updateForm('visual_requirements', event.target.value)} />
+                </div>
+                <div className="field-stack">
+                  <label htmlFor="manual-copywriting">文案</label>
+                  <textarea id="manual-copywriting" value={form.copywriting} onChange={(event) => updateForm('copywriting', event.target.value)} />
+                </div>
+              </div>
+            </div>
+            {formError && <p className="error-text manual-form-error">{formError}</p>}
+            <div className="manual-form-actions">
+              <button type="button" className="soft-button compact" onClick={closeForm}>取消</button>
+              <button type="button" className="primary-button compact" onClick={submitForm}>{editingId ? '保存修改' : '添加到列表'}</button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <DimensionDraftList drafts={drafts} headers={headers} issues={issues} onDelete={onDeleteDraft} onEdit={editDraft} />
+      <InlineMessage message={message} />
+      <button className="primary-button" onClick={onStart} disabled={busy || !active || !drafts.length || capabilities?.three_stage_ready === false}>
+        <Play size={18} weight="bold" />
+        开始多维度生图
+      </button>
+    </section>
+  );
+}
+
+function DimensionDraftList({ drafts, headers, issues, onDelete, onEdit }: {
+  drafts: DimensionDraft[];
+  headers: Record<keyof RowInput, string>;
+  issues: string[];
+  onDelete: (id: string) => void;
+  onEdit: (draft: DimensionDraft) => void;
+}) {
+  if (!drafts.length && !issues.length) return null;
+  return (
+    <div className="dimension-draft-block">
+      {drafts.length > 0 && <div className="preview-summary"><Table size={18} weight="bold" /><strong>待生成 {drafts.length} 个维度</strong></div>}
+      {issues.map((issue) => <p className="preview-note" key={issue}>{issue}</p>)}
+      <div className="dimension-draft-list">
+        {drafts.length > 0 && (
+          <div className="dimension-draft-row dimension-draft-header">
+            <span>序号</span>
+            <strong>{headers.image_name}</strong>
+            <strong>{headers.item_description}</strong>
+            <strong>{headers.visual_requirements}</strong>
+            <strong>{headers.copywriting}</strong>
+            <strong>来源</strong>
+            <strong>操作</strong>
+          </div>
+        )}
+        {drafts.map((draft, index) => (
+          <div className="dimension-draft-row" key={draft.id}>
+            <span>{index + 1}</span>
+            <strong title={draft.row.image_name}>{draft.row.image_name}</strong>
+            <p title={draft.row.item_description}>{draft.row.item_description}</p>
+            <p title={draft.row.visual_requirements}>{draft.row.visual_requirements || '-'}</p>
+            <p title={draft.row.copywriting}>{draft.row.copywriting}</p>
+            <small>{draft.source === 'file' ? '文件导入' : '手动添加'}</small>
+            <div className="dimension-draft-actions">
+              <button className="icon-action" type="button" aria-label={`编辑 ${draft.row.image_name}`} onClick={() => onEdit(draft)}><PencilSimple size={16} weight="bold" /></button>
+              <button className="icon-action danger" type="button" aria-label={`删除 ${draft.row.image_name}`} onClick={() => onDelete(draft.id)}><Trash size={16} weight="bold" /></button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -967,35 +1230,87 @@ function DetailPanel({ item }: { item: TaskItemView | null }) {
           <div className="image-stage">
             {currentImage ? <img src={currentImage} alt={`${item.image_name} 生成结果`} /> : <ImagePlaceholder status={item.status} large />}
           </div>
-          <AttemptHistory item={item} />
         </>
       )}
     </motion.aside>
   );
 }
 
-function AttemptHistory({ item }: { item: TaskItemView }) {
+function RegenerateDialog({ busy, item, onClose, onSubmit }: {
+  busy: boolean;
+  item: TaskItemView | null;
+  onClose: () => void;
+  onSubmit: (item: TaskItemView, row: RowInput) => void;
+}) {
+  const [form, setForm] = useState<RowInput>(EMPTY_ROW);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!item) return;
+    setForm({
+      image_name: item.image_name,
+      item_description: item.item_description,
+      visual_requirements: item.visual_requirements,
+      copywriting: item.copywriting,
+    });
+    setError('');
+  }, [item]);
+
+  function update(key: keyof RowInput, value: string) {
+    setForm((current) => ({ ...current, [key]: value }));
+    setError('');
+  }
+
+  function submit() {
+    if (!item) return;
+    const row = normalizeManualDimension(form);
+    if (!row) {
+      setError('请填写图片名称、主体描述和文案');
+      return;
+    }
+    onSubmit(item, row);
+  }
+
   return (
-    <div className="attempt-panel">
-      <div className="gallery-head">
-        <h3>调用历史</h3>
-        <span>{item.attempts.length} 次</span>
-      </div>
-      <div className="attempt-list">
-        {item.attempts.map((attempt) => (
-          <div key={attempt.id} className="attempt-row">
-            <div>
-              <strong>第 {attempt.attempt_no} 次</strong>
-              <StatusBadge status={attempt.status} />
-              {attempt.stale && <span className="stale-label">旧标准版本</span>}
+    <AnimatePresence>
+      {item && (
+        <>
+          <motion.div className="drawer-scrim regenerate-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={busy ? undefined : onClose} />
+          <motion.section className="regenerate-dialog" role="dialog" aria-modal="true" aria-labelledby="regenerate-title" initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.98 }} transition={spring}>
+            <div className="regenerate-head">
+              <div>
+                <span className="section-kicker">重新生成</span>
+                <h2 id="regenerate-title">编辑子任务描述</h2>
+              </div>
+              <button type="button" className="icon-action" aria-label="关闭编辑" onClick={onClose} disabled={busy}><X size={18} weight="bold" /></button>
             </div>
-            <p>{attempt.error || (attempt.image_url ? '图片已保存到本地' : '等待 Dify 返回')}</p>
-            {attempt.duration_ms != null && <span>{Math.round(attempt.duration_ms / 1000)} 秒</span>}
-          </div>
-        ))}
-        {!item.attempts.length && <div className="empty-line">暂无调用记录</div>}
-      </div>
-    </div>
+            <div className="regenerate-form">
+              <div className="field-stack">
+                <label htmlFor="regenerate-image-name">图片名称</label>
+                <input id="regenerate-image-name" value={form.image_name} onChange={(event) => update('image_name', event.target.value)} />
+              </div>
+              <div className="field-stack">
+                <label htmlFor="regenerate-item-description">主体描述</label>
+                <textarea id="regenerate-item-description" value={form.item_description} onChange={(event) => update('item_description', event.target.value)} />
+              </div>
+              <div className="field-stack">
+                <label htmlFor="regenerate-visual-requirements">画面要求</label>
+                <textarea id="regenerate-visual-requirements" value={form.visual_requirements} onChange={(event) => update('visual_requirements', event.target.value)} />
+              </div>
+              <div className="field-stack">
+                <label htmlFor="regenerate-copywriting">文案</label>
+                <textarea id="regenerate-copywriting" value={form.copywriting} onChange={(event) => update('copywriting', event.target.value)} />
+              </div>
+            </div>
+            {error && <p className="error-text">{error}</p>}
+            <div className="regenerate-actions">
+              <button type="button" className="soft-button" onClick={onClose} disabled={busy}>取消</button>
+              <button type="button" className="primary-button" onClick={submit} disabled={busy}><ArrowClockwise size={17} weight="bold" />保存并重新生成</button>
+            </div>
+          </motion.section>
+        </>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -1049,44 +1364,6 @@ function HistoryDrawer({
   );
 }
 
-function PreviewSummary({ preview }: { preview: ImportPreview | null }) {
-  if (!preview) {
-    return (
-      <div className="preview-summary muted">
-        <Table size={18} weight="bold" />
-        <span>上传 Excel/CSV 后自动显示预览</span>
-      </div>
-    );
-  }
-  return (
-    <div className="preview-block">
-      <div className="preview-summary">
-        <Table size={18} weight="bold" />
-        <strong>解析到 {preview.rows.length} 行有效数据</strong>
-      </div>
-      {[...preview.errors, ...preview.warnings].map((item) => (
-        <p className="preview-note" key={item}>{item}</p>
-      ))}
-      {preview.rows.length > 0 && (
-        <div className="preview-table">
-          <div className="preview-table-header">
-            <span>序号</span>
-            <strong>{preview.headers.image_name}</strong>
-            <p>{preview.headers.item_description}</p>
-          </div>
-          {preview.rows.slice(0, 4).map((row, index) => (
-            <div key={`${row.image_name}-${index}`}>
-              <span>{index + 1}</span>
-              <strong>{row.image_name}</strong>
-              <p>{row.item_description}</p>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function InlineMessage({ message }: { message: string }) {
   if (!message) return null;
   return (
@@ -1132,8 +1409,17 @@ function normalizeSingleRow(row: RowInput): RowInput | null {
   return next.image_name && next.item_description && next.copywriting ? next : null;
 }
 
-function defaultTaskName(kind: '批量' | '单个') {
-  return `剑来设定集${kind}生图 ${new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+function normalizeManualDimension(row: RowInput): RowInput | null {
+  return normalizeSingleRow(row);
+}
+
+function defaultTaskName(kind: '批量' | '单个', subjectName: string) {
+  const timestamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return `${subjectName.trim()} · ${kind}生图 ${timestamp}`;
+}
+
+function descriptionLabel(description: string) {
+  return description.trim().split(/[，。；：,.;:]/, 1)[0].slice(0, 18) || '标准主体';
 }
 
 function setRoleUrl(roleId: string) {
