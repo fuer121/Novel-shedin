@@ -94,10 +94,11 @@ export class DifyService {
         copywriting: input.body,
         template_mode: 'full_page_text_overlay',
         illustration_mode: 'upper_panel',
-        illustration_width: 768,
-        illustration_height: 640,
+        illustration_width: 728,
+        illustration_height: 645,
         safe_area: { left: 60, top: 30, right: 708, bottom: 610 },
         background_template_url: process.env.BACKGROUND_TEMPLATE_URL || undefined,
+        border_template_url: 'none',
         response_format: 'url',
       }),
       signal: AbortSignal.timeout(7 * 60 * 1000),
@@ -197,7 +198,11 @@ export class DifyService {
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`Dify 调用失败：HTTP ${response.status} ${text.slice(0, 1200)}`);
-    return parseJson(text, 'Dify 返回非 JSON');
+    const parsed = parseJson(text, 'Dify 返回非 JSON');
+    if (isRecord(parsed) && isRecord(parsed.data) && stringOrNull(parsed.data.status) === 'failed') {
+      throw new Error(`Dify 工作流执行失败：${stringOrNull(parsed.data.error) || '未知错误'}`);
+    }
+    return parsed;
   }
 
   private async uploadStandardAsset(base64: string, mime: string, targetName: string, fallbackUrl: string): Promise<string> {
@@ -313,8 +318,8 @@ function stringOrNull(value: unknown): string | null {
 }
 
 function mockWorkflowResult(input: RowInput): WorkflowResult {
-  const title = escapeXml(input.image_name || '设定集物品');
-  const subject = escapeXml(input.item_description || '物品设定');
+  const title = escapeXml(input.image_name || '设定集主体');
+  const subject = escapeXml(input.item_description || '主体设定');
   const note = escapeXml(input.visual_requirements || '居中展示');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1280" viewBox="0 0 960 1280">
   <defs>

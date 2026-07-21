@@ -1,0 +1,541 @@
+app:
+  description: 参考已确认的标准物品形象，生成保持主体一致的 728x645 维度插画及图鉴文案
+  icon: 🖼️
+  icon_background: '#E8F0F4'
+  mode: workflow
+  name: NYZ-参考标准形象生成维度插画
+  use_icon_as_answer_icon: false
+dependencies:
+- current_identifier: null
+  type: marketplace
+  value:
+    marketplace_plugin_unique_identifier: langgenius/deepseek:0.0.15@725407927b04e236212083d20e92830d60fa944e42cd357ef6902c160414f6f1
+    version: null
+kind: app
+version: 0.5.0
+workflow:
+  conversation_variables: []
+  environment_variables:
+  - description: ECS 素材上传完整地址，例如 https://your-domain/jianlai-compose/assets/upload
+    id: dimension-asset-upload-url
+    name: ASSET_UPLOAD_URL
+    selector: [env, ASSET_UPLOAD_URL]
+    value: ''
+    value_type: string
+  - description: ECS 上传服务 Bearer Token
+    id: dimension-compose-service-token
+    name: COMPOSE_SERVICE_TOKEN
+    selector: [env, COMPOSE_SERVICE_TOKEN]
+    value: ''
+    value_type: secret
+  features:
+    file_upload:
+      enabled: false
+      allowed_file_extensions:
+      - .PNG
+      - .JPG
+      - .JPEG
+      - .WEBP
+      allowed_file_types:
+      - image
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      fileUploadConfig:
+        audio_file_size_limit: 600
+        batch_count_limit: 5
+        file_size_limit: 600
+        image_file_batch_limit: 10
+        image_file_size_limit: 600
+        single_chunk_attachment_limit: 10
+        video_file_size_limit: 600
+        workflow_file_upload_limit: 10
+      image:
+        enabled: false
+        number_limits: 1
+        transfer_methods:
+        - local_file
+        - remote_url
+      number_limits: 1
+    opening_statement: ''
+    retriever_resource: {enabled: false}
+    sensitive_word_avoidance: {enabled: false}
+    speech_to_text: {enabled: false}
+    suggested_questions: []
+    suggested_questions_after_answer: {enabled: false}
+    text_to_speech: {enabled: false, language: '', voice: ''}
+  graph:
+    edges:
+    - data: {isInLoop: false, sourceType: start, targetType: llm}
+      id: dimension-start-copy
+      source: '3200000000001'
+      sourceHandle: source
+      target: '3200000000002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: llm, targetType: code}
+      id: dimension-copy-parse
+      source: '3200000000002'
+      sourceHandle: source
+      target: '3200000000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: llm}
+      id: dimension-parse-prompt
+      source: '3200000000003'
+      sourceHandle: source
+      target: '3200000000004'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: llm, targetType: http-request}
+      id: dimension-prompt-generate
+      source: '3200000000004'
+      sourceHandle: source
+      target: '3200000000005'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: http-request, targetType: code}
+      id: dimension-generate-extract
+      source: '3200000000005'
+      sourceHandle: source
+      target: '3200000000006'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: code}
+      id: dimension-extract-upload
+      source: '3200000000006'
+      sourceHandle: source
+      target: '3200000000007'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: code}
+      id: dimension-upload-validate
+      source: '3200000000007'
+      sourceHandle: source
+      target: '3200000000008'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data: {isInLoop: false, sourceType: code, targetType: end}
+      id: dimension-validate-end
+      source: '3200000000008'
+      sourceHandle: source
+      target: '3200000000009'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        title: 输入维度设定
+        type: start
+        variables:
+        - default: ''
+          hint: 已确认标准图的稳定公网 URL
+          label: 标准形象 URL
+          max_length: 2048
+          options: []
+          placeholder: https://...
+          required: true
+          type: text-input
+          variable: standard_image_url
+        - default: ''
+          hint: 标准图工作流输出的完整 visual_anchor JSON
+          label: 视觉锚点
+          max_length: 100000
+          options: []
+          placeholder: '{"subject_count":1,...}'
+          required: true
+          type: paragraph
+          variable: visual_anchor
+        - default: ''
+          hint: 当前维度或图鉴栏目名称
+          label: 图片名称
+          max_length: 100
+          options: []
+          placeholder: 例如：基础信息
+          required: true
+          type: text-input
+          variable: image_name
+        - default: ''
+          hint: 当前维度需要表达的物品内容
+          label: 物品描述
+          max_length: 100000
+          options: []
+          placeholder: 描述本张插画需要呈现的状态或信息
+          required: true
+          type: paragraph
+          variable: item_description
+        - default: ''
+          hint: 可选的构图、视角、场景和光线要求
+          label: 画面要求
+          max_length: 100000
+          options: []
+          placeholder: 例如：三分之二侧视，主体轻微悬浮
+          required: false
+          type: paragraph
+          variable: visual_requirements
+        - default: ''
+          hint: 用于图鉴页下半区的原始设定文字
+          label: 文案
+          max_length: 100000
+          options: []
+          placeholder: 输入需要整理的设定文案
+          required: true
+          type: paragraph
+          variable: copywriting
+      height: 410
+      id: '3200000000001'
+      position: {x: 40, y: 120}
+      positionAbsolute: {x: 40, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 整理图鉴标题与正文
+        type: llm
+        context: {enabled: false, variable_selector: []}
+        model:
+          completion_params: {temperature: 0.1}
+          mode: chat
+          name: deepseek-chat
+          provider: langgenius/deepseek/deepseek
+        prompt_template:
+        - id: dimension-copy-system
+          role: system
+          text: |-
+            你是《剑来》小说设定集图鉴页的中文文案编辑
+
+            当前栏目名称：{{#3200000000001.image_name#}}
+            物品描述：{{#3200000000001.item_description#}}
+            原始文案：{{#3200000000001.copywriting#}}
+
+            只输出合法 JSON，不要解释、Markdown 或代码块
+            {"page_title":"栏目标题","body":"整理后的正文"}
+
+            page_title 优先使用当前栏目名称，清理多余编号和换行后不得超过 12 个汉字
+            body 必须为 80 至 150 个汉字，保留身份、来源、能力、限制、人物或势力关系等设定事实
+            可以压缩和润色，但不得新增、猜测或改变事实
+            正文不要标题、编号、Markdown、英文、水印说明或刻意换行
+        - id: dimension-copy-user
+          role: user
+          text: |-
+            栏目名称：{{#3200000000001.image_name#}}
+            物品描述：{{#3200000000001.item_description#}}
+            原始文案：{{#3200000000001.copywriting#}}
+        vision: {enabled: false}
+      height: 88
+      id: '3200000000002'
+      position: {x: 380, y: 120}
+      positionAbsolute: {x: 380, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 解析图鉴文案 JSON
+        type: code
+        code_language: python3
+        code: |-
+          import json
+          import re
+
+          def main(raw: str, fallback_title: str, fallback_body: str):
+              text = str(raw or "").strip()
+              text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+              text = re.sub(r"\s*```$", "", text)
+              data = {}
+              try:
+                  data = json.loads(text)
+              except Exception:
+                  match = re.search(r"\{.*\}", text, re.S)
+                  if match:
+                      data = json.loads(match.group(0))
+              title = str(data.get("page_title") or fallback_title or "设定信息").replace("\n", " ").strip()[:12]
+              body = re.sub(r"[ \t]+", " ", str(data.get("body") or fallback_body or "")).strip()
+              if not title or not body:
+                  raise ValueError("文案节点未返回有效的 page_title 和 body")
+              return {"page_title": title, "body": body}
+        outputs:
+          page_title: {children: null, type: string}
+          body: {children: null, type: string}
+        variables:
+        - value_selector: ['3200000000002', text]
+          value_type: string
+          variable: raw
+        - value_selector: ['3200000000001', image_name]
+          value_type: string
+          variable: fallback_title
+        - value_selector: ['3200000000001', copywriting]
+          value_type: string
+          variable: fallback_body
+      height: 52
+      id: '3200000000003'
+      position: {x: 720, y: 120}
+      positionAbsolute: {x: 720, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 生成维度插画提示词
+        type: llm
+        context: {enabled: false, variable_selector: []}
+        model:
+          completion_params: {temperature: 0.1}
+          mode: chat
+          name: deepseek-chat
+          provider: langgenius/deepseek/deepseek
+        prompt_template:
+        - id: dimension-image-system
+          role: system
+          text: |-
+            你是《剑来》设定集的物品视觉编辑和 GPT-image-2 提示词工程师
+
+            参考图中的物品是不可替换的同一件物品，必须严格遵守 visual_anchor
+            只允许改变当前需求指定的视角、景别、状态、光线和场景
+            不允许改变主体数量、轮廓比例、材质、主色、纹样位置、关键部件及其相对位置
+
+            标准图 URL：{{#3200000000001.standard_image_url#}}
+            视觉锚点：{{#3200000000001.visual_anchor#}}
+            当前维度：{{#3200000000001.image_name#}}
+            维度描述：{{#3200000000001.item_description#}}
+            画面要求：{{#3200000000001.visual_requirements#}}
+            整理后正文：{{#3200000000003.body#}}
+
+            输出一段可直接发送给 GPT-image-2 的中文 prompt，不要解释、JSON、Markdown 或代码块
+            明确要求生成 1024x1024 方形无文字插画，后续服务会裁切适配到 728x645 上半区
+            主体必须完整落在方形画面的中央安全区域 x=100..924、y=60..964 内，不裁切关键部件，不贴近边缘
+            主体从最高点到最低点必须全部可见，四周保留连续的浅色背景和充足呼吸空间
+            主体与淡墨山水、云海、灵光和宣纸肌理自然融合，但背景不能改变主体形象或喧宾夺主
+            不生成图鉴边框、分区线、标题、正文、数字、假字、乱码、水印、签名或现代 UI
+        - id: dimension-image-user
+          role: user
+          text: |-
+            视觉锚点：{{#3200000000001.visual_anchor#}}
+            当前维度：{{#3200000000001.image_name#}}
+            维度描述：{{#3200000000001.item_description#}}
+            画面要求：{{#3200000000001.visual_requirements#}}
+        vision: {enabled: false}
+      height: 88
+      id: '3200000000004'
+      position: {x: 1060, y: 120}
+      positionAbsolute: {x: 1060, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: GPT image 2 生成维度插画
+        type: http-request
+        authorization: {config: null, type: no-auth}
+        body:
+          data:
+          - id: dimension-image-request
+            key: ''
+            type: text
+            value: |-
+              {
+                "app_id": "img2img-gen",
+                "inputs": {
+                  "prompt": {{#3200000000004.text#}},
+                  "neg_prompt": "主体形象改变，主体数量改变，轮廓改变，比例改变，材质改变，主色改变，纹样错位，关键部件缺失，新增部件，人物，手，穿戴者，文字，可读文字，英文，数字，假字，乱码，水印，签名，logo，边框，分区线，图鉴排版，现代 UI，主体裁切，贴边，模糊，低分辨率，过暗，过曝",
+                  "ref_image_urls": {{#3200000000001.standard_image_url#}},
+                  "width": "1024",
+                  "height": "1024",
+                  "num_images_per_prompt": "1",
+                  "quality": "medium",
+                  "response_format": "b64_json",
+                  "output_format": "jpeg",
+                  "gen_user": "system",
+                  "output_compression": "50",
+                  "image_gen_timeout": "360"
+                },
+                "stream": false
+              }
+          type: json
+        headers: |-
+          accept:application/json
+          Content-Type:application/json
+        method: POST
+        params: ''
+        retry_config: {max_retries: 1, retry_enabled: true, retry_interval: 1000}
+        ssl_verify: true
+        timeout: {max_connect_timeout: 30, max_read_timeout: 420, max_write_timeout: 30}
+        url: https://api-ai-flow-t2.qmniu.com/api/v1/run
+        variables: []
+      height: 108
+      id: '3200000000005'
+      position: {x: 1400, y: 120}
+      positionAbsolute: {x: 1400, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 提取维度图 base64
+        type: code
+        code_language: python3
+        code: |-
+          import json
+
+          def first_image(value):
+              if isinstance(value, str):
+                  text = value.strip()
+                  if text.startswith("data:image/") and "," in text:
+                      return text.split(",", 1)[1]
+                  return text
+              if isinstance(value, list):
+                  for item in value:
+                      found = first_image(item)
+                      if found:
+                          return found
+              if isinstance(value, dict):
+                  for key in ("b64_json", "base64", "image_b64"):
+                      found = first_image(value.get(key))
+                      if found:
+                          return found
+                  for key in ("images_b64", "data", "result", "output"):
+                      found = first_image(value.get(key))
+                      if found:
+                          return found
+              return ""
+
+          def main(raw: str):
+              data = json.loads(raw)
+              image_b64 = first_image(data)
+              if not image_b64 or image_b64.startswith("http"):
+                  raise ValueError("生图网关未返回可上传的 base64 图片")
+              return {"image_b64": image_b64, "image_mime": "image/jpeg"}
+        outputs:
+          image_b64: {children: null, type: string}
+          image_mime: {children: null, type: string}
+        variables:
+        - value_selector: ['3200000000005', body]
+          value_type: string
+          variable: raw
+      height: 52
+      id: '3200000000006'
+      position: {x: 1740, y: 120}
+      positionAbsolute: {x: 1740, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 上传维度图至 ECS
+        type: code
+        code_language: python3
+        code: |-
+          import json
+          import urllib.error
+          import urllib.request
+
+          def main(image_b64: str, image_mime: str, target_name: str, upload_url: str, token: str):
+              url = str(upload_url or "").strip()
+              if not url.startswith(("http://", "https://")):
+                  raise ValueError("ASSET_UPLOAD_URL 未配置或格式错误")
+              payload = json.dumps({
+                  "image_b64": image_b64,
+                  "image_mime": image_mime,
+                  "target_name": target_name,
+                  "asset_type": "dimension",
+              }, ensure_ascii=False).encode("utf-8")
+              request = urllib.request.Request(url, data=payload, headers={
+                  "accept": "application/json",
+                  "Content-Type": "application/json",
+                  "Authorization": "Bearer " + str(token or "").strip(),
+              }, method="POST")
+              try:
+                  with urllib.request.urlopen(request, timeout=120) as response:
+                      body = response.read().decode("utf-8")
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")
+                  raise ValueError("ECS 维度图上传失败：" + detail[:1200])
+              return {"body": body}
+        outputs:
+          body: {children: null, type: string}
+        variables:
+        - value_selector: ['3200000000006', image_b64]
+          value_type: string
+          variable: image_b64
+        - value_selector: ['3200000000006', image_mime]
+          value_type: string
+          variable: image_mime
+        - value_selector: ['3200000000001', image_name]
+          value_type: string
+          variable: target_name
+        - value_selector: [env, ASSET_UPLOAD_URL]
+          value_type: string
+          variable: upload_url
+        - value_selector: [env, COMPOSE_SERVICE_TOKEN]
+          value_type: string
+          variable: token
+      height: 52
+      id: '3200000000007'
+      position: {x: 2080, y: 120}
+      positionAbsolute: {x: 2080, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 校验维度图公网地址
+        type: code
+        code_language: python3
+        code: |-
+          import json
+
+          def main(raw: str):
+              data = json.loads(raw)
+              nested = data.get("data") if isinstance(data.get("data"), dict) else {}
+              image_url = str(data.get("image_url") or nested.get("image_url") or "").strip()
+              if not image_url.startswith(("http://", "https://")):
+                  raise ValueError("ECS 上传服务未返回合法 image_url")
+              return {"dimension_image": image_url}
+        outputs:
+          dimension_image: {children: null, type: string}
+        variables:
+        - value_selector: ['3200000000007', body]
+          value_type: string
+          variable: raw
+      height: 52
+      id: '3200000000008'
+      position: {x: 2420, y: 120}
+      positionAbsolute: {x: 2420, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        title: 输出维度插画
+        type: end
+        outputs:
+        - value_selector: ['3200000000008', dimension_image]
+          value_type: string
+          variable: dimension_image
+        - value_selector: ['3200000000003', page_title]
+          value_type: string
+          variable: page_title
+        - value_selector: ['3200000000003', body]
+          value_type: string
+          variable: body
+      height: 140
+      id: '3200000000009'
+      position: {x: 2760, y: 120}
+      positionAbsolute: {x: 2760, y: 120}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    viewport:
+      x: 40
+      y: 250
+      zoom: 0.5
+  rag_pipeline_variables: []

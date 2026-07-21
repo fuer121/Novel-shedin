@@ -13,6 +13,7 @@ class FakePipeline {
   dimensionCalls = 0;
   composeCalls = 0;
   failCompose = false;
+  dimensionInputs: RowInput[] = [];
 
   async generateStandard() {
     this.standardCalls += 1;
@@ -27,8 +28,9 @@ class FakePipeline {
     };
   }
 
-  async generateDimension() {
+  async generateDimension(input: RowInput) {
     this.dimensionCalls += 1;
+    this.dimensionInputs.push(input);
     return {
       runId: `dimension-${this.dimensionCalls}`,
       sourceImageUrl: 'https://example.com/dimension.png',
@@ -93,6 +95,84 @@ describe('three-stage task workflow', () => {
     const task = createV2Task(service);
     expect(() => service.runTask(task.id)).toThrow('请先确认标准形象');
     expect(() => service.regenerate(task.id, task.items[0].id)).toThrow('请先确认标准形象');
+  });
+
+  it('creates a standard-only task and runs dimensions only after a later import', async () => {
+    const task = service.createTask({
+      name: '分阶段任务',
+      item_name: '主体',
+      standard_description: '一件黑金色宽袍大袖法袍',
+      rows: [],
+      source_type: 'file',
+    });
+    expect(task.total_count).toBe(0);
+    expect(task.items).toHaveLength(0);
+
+    service.generateStandard(task.id);
+    const reviewed = await waitForPhase(service, task.id, 'standard_review');
+    const confirmed = service.confirmStandard(task.id, reviewed.standard_versions[0].id);
+    expect(confirmed.active_standard_version_id).toBe(reviewed.standard_versions[0].id);
+    expect(confirmed.status).toBe('draft');
+    expect(pipeline.dimensionCalls).toBe(0);
+
+    service.setDimensionsAndRun(task.id, { source_type: 'file', rows: [row('正面'), row('背面')] });
+    const completed = await waitForPhase(service, task.id, 'complete');
+    expect(completed.total_count).toBe(2);
+    expect(completed.success_count).toBe(2);
+    expect(pipeline.dimensionCalls).toBe(2);
+  });
+
+  it('appends another dimension batch without removing completed results', async () => {
+    const task = service.createTask({
+      name: '连续追加维度',
+      item_name: '主体',
+      standard_description: '一件黑金色宽袍大袖法袍',
+      rows: [],
+      source_type: 'file',
+    });
+    service.generateStandard(task.id);
+    const reviewed = await waitForPhase(service, task.id, 'standard_review');
+    service.confirmStandard(task.id, reviewed.standard_versions[0].id);
+
+    service.setDimensionsAndRun(task.id, { source_type: 'file', rows: [row('正面')] });
+    const firstBatch = await waitForPhase(service, task.id, 'complete');
+    const firstItemId = firstBatch.items[0].id;
+    const firstImageUrl = firstBatch.items[0].image_url;
+
+    service.setDimensionsAndRun(task.id, { source_type: 'manual', rows: [row('背面')] });
+    const secondBatch = await waitForPhase(service, task.id, 'complete');
+
+    expect(secondBatch.items.map((item) => item.image_name)).toEqual(['正面', '背面']);
+    expect(secondBatch.items[0].id).toBe(firstItemId);
+    expect(secondBatch.items[0].image_url).toBe(firstImageUrl);
+    expect(secondBatch.success_count).toBe(2);
+    expect(secondBatch.source_type).toBe('mixed');
+    expect(pipeline.dimensionCalls).toBe(2);
+  });
+
+  it('updates a dimension description before regenerating and keeps its previous image', async () => {
+    const task = createV2Task(service);
+    service.generateStandard(task.id);
+    let detail = await waitForPhase(service, task.id, 'standard_review');
+    service.confirmStandardAndRun(task.id, detail.standard_versions[0].id);
+    detail = await waitForPhase(service, task.id, 'complete');
+    const item = detail.items[0];
+    const previousAttemptId = item.current_attempt_id;
+    const edited = {
+      image_name: '侧面细节',
+      item_description: '展示更新后的侧面结构',
+      visual_requirements: '侧面视角，主体完整',
+      copywriting: '山水流转，印成天地',
+    };
+
+    const running = service.regenerate(task.id, item.id, undefined, edited);
+    expect(running.items[0].current_attempt_id).toBe(previousAttemptId);
+    detail = await waitForPhase(service, task.id, 'complete');
+
+    expect(detail.items[0].image_name).toBe(edited.image_name);
+    expect(detail.items[0].item_description).toBe(edited.item_description);
+    expect(detail.items[0].current_attempt_id).not.toBe(previousAttemptId);
+    expect(pipeline.dimensionInputs.at(-1)).toMatchObject(edited);
   });
 
   it('does not enqueue two standard versions at the same time', () => {

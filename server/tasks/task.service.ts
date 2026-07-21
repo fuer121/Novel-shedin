@@ -157,12 +157,12 @@ export class TaskService implements OnModuleInit {
     const roleId = input.role_id || ADMIN_ROLE_ID;
     this.ensureRole(roleId);
     const rows = Array.isArray(input.rows) ? input.rows.map(normalizeRow).filter(Boolean) as RowInput[] : [];
-    if (!rows.length) throw new BadRequestException('任务至少需要一行有效数据');
     const now = new Date().toISOString();
     const taskId = randomUUID();
     const itemName = String(input.item_name || '').trim().slice(0, 120);
     const standardDescription = String(input.standard_description || '').trim().slice(0, 20000);
     const workflowVersion: WorkflowVersion = itemName && standardDescription ? 'v2' : 'legacy';
+    if (!rows.length && workflowVersion !== 'v2') throw new BadRequestException('任务至少需要一行有效数据');
     const phase: TaskPhase = workflowVersion === 'v2' ? 'standard_pending' : 'legacy';
     const db = this.db;
     const insertTask = db.prepare(`
@@ -239,7 +239,11 @@ export class TaskService implements OnModuleInit {
       .prepare("SELECT * FROM task_items WHERE task_id = ? AND current_attempt_id IS NULL AND status != 'running' ORDER BY row_index ASC")
       .all(taskId) as ItemRow[];
     if (!items.length) return this.getTask(taskId, roleId);
-    this.updateTask(taskId, { status: 'running', updated_at: new Date().toISOString() });
+    this.updateTask(taskId, {
+      status: 'running',
+      ...(task.workflow_version === 'v2' ? { phase: 'dimension_generating' as const } : {}),
+      updated_at: new Date().toISOString(),
+    });
     for (const item of items) {
       const attemptId = this.createAttempt(item, task.active_standard_version_id);
       this.enqueue(() => this.executeAttempt(item.id, attemptId));
@@ -247,15 +251,20 @@ export class TaskService implements OnModuleInit {
     return this.getTask(taskId, roleId);
   }
 
-  regenerate(taskId: string, itemId: string, roleId = ADMIN_ROLE_ID): TaskDetail {
+  regenerate(taskId: string, itemId: string, roleId = ADMIN_ROLE_ID, input?: RowInput): TaskDetail {
     const task = this.findTask(taskId, roleId);
     if (!task) throw new NotFoundException('任务不存在');
     if (task.workflow_version === 'v2' && !task.active_standard_version_id) throw new BadRequestException('请先确认标准形象');
     if (task.workflow_version === 'legacy' && task.phase === 'legacy' && task.status !== 'draft') throw new BadRequestException('历史任务仅支持回看');
     const item = this.db.prepare('SELECT * FROM task_items WHERE id = ? AND task_id = ?').get(itemId, taskId) as ItemRow | undefined;
     if (!item) throw new NotFoundException('任务行不存在');
-    this.updateTask(taskId, { status: 'running', updated_at: new Date().toISOString() });
-    const attemptId = this.createAttempt(item, task.active_standard_version_id);
+    const nextInput = input ? normalizeRow(input) : null;
+    if (input && !nextInput) throw new BadRequestException('请填写图片名称、主体描述和文案');
+    const now = new Date().toISOString();
+    if (nextInput) this.updateItem(itemId, { ...nextInput, updated_at: now });
+    this.updateTask(taskId, { status: 'running', phase: task.workflow_version === 'v2' ? 'dimension_generating' : task.phase, updated_at: now });
+    const updatedItem = nextInput ? { ...item, ...nextInput, updated_at: now } : item;
+    const attemptId = this.createAttempt(updatedItem, task.active_standard_version_id);
     this.enqueue(() => this.executeAttempt(itemId, attemptId));
     return this.getTask(taskId, roleId);
   }
@@ -288,6 +297,44 @@ export class TaskService implements OnModuleInit {
       this.db.prepare("UPDATE standard_versions SET status = CASE WHEN id = ? THEN 'confirmed' WHEN status = 'confirmed' THEN 'ready' ELSE status END, updated_at = ? WHERE task_id = ?").run(versionId, now, taskId);
       this.db.prepare("UPDATE task_items SET current_attempt_id = NULL, status = 'pending', error = NULL, updated_at = ? WHERE task_id = ?").run(now, taskId);
       this.updateTask(taskId, { active_standard_version_id: versionId, status: 'running', phase: 'dimension_generating', success_count: 0, failed_count: 0, updated_at: now });
+    })();
+    return this.runTask(taskId, roleId);
+  }
+
+  confirmStandard(taskId: string, versionId: string, roleId = ADMIN_ROLE_ID): TaskDetail {
+    const task = this.findTask(taskId, roleId);
+    if (!task) throw new NotFoundException('任务不存在');
+    const version = this.db.prepare('SELECT * FROM standard_versions WHERE id = ? AND task_id = ?').get(versionId, taskId) as StandardVersionRow | undefined;
+    if (!version || version.status !== 'ready') throw new BadRequestException('标准形象尚未生成完成');
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE standard_versions SET status = CASE WHEN id = ? THEN 'confirmed' WHEN status = 'confirmed' THEN 'ready' ELSE status END, updated_at = ? WHERE task_id = ?").run(versionId, now, taskId);
+      this.updateTask(taskId, { active_standard_version_id: versionId, status: 'draft', phase: 'standard_review', updated_at: now });
+    })();
+    return this.getTask(taskId, roleId);
+  }
+
+  setDimensionsAndRun(taskId: string, input: { source_type?: SourceType; rows: RowInput[] }, roleId = ADMIN_ROLE_ID): TaskDetail {
+    const task = this.findTask(taskId, roleId);
+    if (!task) throw new NotFoundException('任务不存在');
+    if (task.workflow_version !== 'v2') throw new BadRequestException('历史任务仅支持回看');
+    if (!task.active_standard_version_id) throw new BadRequestException('请先确认标准形象');
+    const rows = Array.isArray(input.rows) ? input.rows.map(normalizeRow).filter(Boolean) as RowInput[] : [];
+    if (!rows.length) throw new BadRequestException('请上传至少一行有效维度数据');
+    const now = new Date().toISOString();
+    const existing = this.db.prepare('SELECT COUNT(*) AS count, COALESCE(MAX(row_index), 0) AS max_row_index FROM task_items WHERE task_id = ?').get(taskId) as { count: number; max_row_index: number };
+    const insertItem = this.db.prepare(`
+      INSERT INTO task_items (id, task_id, row_index, image_name, item_description, visual_requirements, copywriting, status, current_attempt_id, error, created_at, updated_at)
+      VALUES (@id, @task_id, @row_index, @image_name, @item_description, @visual_requirements, @copywriting, 'pending', NULL, NULL, @created_at, @updated_at)
+    `);
+    this.db.transaction(() => {
+      rows.forEach((row, index) => insertItem.run({ id: randomUUID(), task_id: taskId, row_index: existing.max_row_index + index + 1, ...row, created_at: now, updated_at: now }));
+      this.updateTask(taskId, {
+        source_type: mergeSourceType(task.source_type, input.source_type || 'file', existing.count > 0),
+        total_count: existing.count + rows.length,
+        status: 'draft',
+        updated_at: now,
+      });
     })();
     return this.runTask(taskId, roleId);
   }
@@ -697,6 +744,11 @@ export class TaskService implements OnModuleInit {
     })();
     for (const taskId of taskIds) this.refreshTaskStats(taskId);
   }
+}
+
+function mergeSourceType(current: SourceType, incoming: SourceType, hasExistingItems: boolean): SourceType {
+  if (!hasExistingItems) return incoming;
+  return current === incoming ? current : 'mixed';
 }
 
 function toTaskSummary(row: TaskRow): TaskSummary {
